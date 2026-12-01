@@ -1,0 +1,2036 @@
+import React, { useState, useEffect } from 'react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
+import { exportToExcel } from '../../utils/excelUtils';
+import { NakladnoyModal } from '../admin/NakladnoyModal';
+import {
+  Search,
+  ShoppingBag,
+  MapPin,
+  X,
+  Plus,
+  Minus,
+  CheckCircle2,
+  Clock,
+  ArrowRight,
+  RefreshCw,
+  PhoneCall,
+  Download,
+  Home,
+  Trash2,
+  Package,
+  FileText,
+  Smartphone,
+  User,
+  AlertTriangle,
+  Info,
+  Bot,
+  Send,
+  Building2,
+} from 'lucide-react';
+import { Product, Category, Branch, Order, PaymentMethod, SystemSettings, Promotion, PartnerBrand } from '../../types';
+import { getStoreSettings, subscribeStoreSettings, StoreSettings } from '../../utils/storeSettings';
+import { getAutoProductImage, isProductInStock, getTotalStock } from '../../utils/productUtils';
+import { PartnerBrandsCarousel } from './PartnerBrandsCarousel';
+import {
+  fetchProducts,
+  fetchCategories,
+  fetchBranches,
+  createOrder,
+  fetchOrders,
+  fetchSettings,
+  fetchPromotions,
+  fetchPartnerBrands,
+  askClientAiConsultant,
+} from '../../services/api';
+
+interface TelegramAppProps {
+  initialTab?: string;
+}
+
+type TabType = 'catalog' | 'cart' | 'ai' | 'orders' | 'order_success' | 'profile';
+
+interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  recommendedProducts?: Product[];
+  isError?: boolean;
+}
+
+const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
+
+export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab }) => {
+  const prefersReducedMotion = useReducedMotion();
+  const [showSplash, setShowSplash] = useState<boolean>(true);
+  const [storeSettings, setStoreSettings] = useState<StoreSettings>(() => getStoreSettings());
+
+  useEffect(() => {
+    const handleSettingsUpdate = () => setStoreSettings(getStoreSettings());
+    const unsubscribe = subscribeStoreSettings(handleSettingsUpdate);
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setShowSplash(false);
+    }, prefersReducedMotion ? 250 : 1550);
+    return () => clearTimeout(timer);
+  }, [prefersReducedMotion]);
+
+  const [products, setProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [selectedBranch, setSelectedBranch] = useState<Branch | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [isLoadingCatalog, setIsLoadingCatalog] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [cart, setCart] = useState<Array<{ product: Product; quantity: number; selectedSize?: string; selectedColor?: string }>>([]);
+  const [selectedProductModal, setSelectedProductModal] = useState<Product | null>(null);
+  const [modalSize, setModalSize] = useState<string>('');
+  const [modalColor, setModalColor] = useState<string>('');
+
+  const [activeTab, setActiveTab] = useState<TabType>(
+    initialTab === 'cart' || initialTab === 'orders' || initialTab === 'profile' || initialTab === 'ai'
+      ? initialTab
+      : 'catalog'
+  );
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
+  const [aiInput, setAiInput] = useState<string>('');
+  const [isAiThinking, setIsAiThinking] = useState<boolean>(false);
+
+  const [selectedTelegramNakladnoyOrder, setSelectedTelegramNakladnoyOrder] = useState<Order | null>(null);
+
+  // Checkout Details
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [customerName, setCustomerName] = useState<string>(() => localStorage.getItem('tg_user_name') || 'Hamkor Mijoz');
+  const [customerPhone, setCustomerPhone] = useState<string>(() => localStorage.getItem('tg_user_phone') || '');
+  const [deliveryAddress, setDeliveryAddress] = useState<string>(() => localStorage.getItem('tg_user_address') || '');
+  const [orderComment, setOrderComment] = useState('');
+  const [promoCode, setPromoCode] = useState('');
+  const [discountAmount, setDiscountAmount] = useState(0);
+  const [promoFeedback, setPromoFeedback] = useState<string | null>(null);
+  const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [partnerBrands, setPartnerBrands] = useState<PartnerBrand[]>([]);
+
+  // System Settings & GPS Location State (strictly real GPS, never faked)
+  const [systemSettings, setSystemSettings] = useState<SystemSettings>({
+    minOrderAmountClient: 50000,
+    minOrderAmountAgent: 100000,
+    isGeolocationRequiredForClient: true,
+    companyName: 'Namdistribution group',
+    companyInfoText:
+      "Namangan va vodiy bo'ylab ulgurji savdo hamda tezkor distributsiya xizmati. Sifatli mahsulotlarni to'g'ridan-to'g'ri ombordan qulay narxlarda yetkazib beramiz.",
+    contactPhone: '+998 90 123 45 67',
+  });
+  const [gpsLocation, setGpsLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [isGettingGps, setIsGettingGps] = useState(false);
+  const [gpsNotice, setGpsNotice] = useState<string | null>(null);
+
+  const handleGetGpsLocation = () => {
+    setGpsNotice(null);
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsNotice("Qurilmangizda GPS geolokatsiya qo'llab-quvvatlanmaydi. Telegram ilovasida joylashuv ruxsatini yoqing.");
+      return;
+    }
+    setIsGettingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const lat = Number(position.coords.latitude.toFixed(6));
+        const lng = Number(position.coords.longitude.toFixed(6));
+        setGpsLocation({ lat, lng });
+        if (!deliveryAddress.trim()) {
+          const coordText = `GPS: ${lat}, ${lng}`;
+          setDeliveryAddress(coordText);
+          localStorage.setItem('tg_user_address', coordText);
+        }
+        setGpsNotice(null);
+        setIsGettingGps(false);
+      },
+      (err) => {
+        const reason =
+          err?.code === 1
+            ? "GPS ruxsati berilmadi. Iltimos, Telegram sozlamalaridan joylashuvga ruxsat bering."
+            : err?.code === 3
+            ? "GPS signalini aniqlash vaqti tugadi. Ochiqroq joyda qayta urinib ko'ring."
+            : "GPS joylashuvni aniqlab bo'lmadi. Iltimos, qayta urinib ko'ring.";
+        setGpsNotice(reason);
+        setIsGettingGps(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+    );
+  };
+
+  // Orders State
+  const [activeOrder, setActiveOrder] = useState<Order | null>(null);
+  const [myOrders, setMyOrders] = useState<Order[]>([]);
+  const [isTermsAccepted, setIsTermsAccepted] = useState(false);
+  const [isPlacingOrder, setIsPlacingOrder] = useState(false);
+  const [cartNotice, setCartNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const tg = (window as any).Telegram?.WebApp;
+    if (tg) {
+      try {
+        tg.ready?.();
+        tg.expand?.();
+        const tgUser = tg.initDataUnsafe?.user;
+        if (tgUser) {
+          const name = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ');
+          if (name) {
+            setCustomerName(name);
+            localStorage.setItem('tg_user_name', name);
+          }
+        }
+      } catch (e) {
+        console.error('Telegram WebApp init error:', e);
+      }
+    }
+    loadData();
+
+    const handleRefreshTrigger = () => {
+      if (document.visibilityState === 'visible') {
+        loadData(true);
+      }
+    };
+    const handleFocus = () => loadData(true);
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleRefreshTrigger);
+    const interval = setInterval(() => loadData(true), 20000);
+
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleRefreshTrigger);
+      clearInterval(interval);
+    };
+  }, []);
+
+  const loadData = async (silent = false) => {
+    if (!silent) setIsLoadingCatalog(true);
+    setLoadError(null);
+    try {
+      const [pList, cList, bList, ordersList, stData, promosList, brandsList] = await Promise.all([
+        fetchProducts(),
+        fetchCategories(),
+        fetchBranches(),
+        fetchOrders().catch(() => []),
+        fetchSettings().catch(() => null),
+        fetchPromotions().catch(() => []),
+        fetchPartnerBrands().catch(() => []),
+      ]);
+      setProducts(pList);
+      setCategories(cList);
+      setBranches(bList);
+      setMyOrders(ordersList);
+      if (stData) setSystemSettings(stData);
+      setPromotions(promosList || []);
+      setPartnerBrands(brandsList || []);
+      if (bList.length > 0) {
+        setSelectedBranch((prev) => (prev && bList.some((b) => b.id === prev.id) ? prev : bList[0]));
+      }
+    } catch (err: any) {
+      if (!silent) setLoadError(err?.message || "Ma'lumotlarni yuklab bo'lmadi");
+    } finally {
+      if (!silent) setIsLoadingCatalog(false);
+    }
+  };
+
+  const handleSendAiPrompt = async (customPrompt?: string) => {
+    const query = (customPrompt ?? aiInput).trim();
+    if (!query || isAiThinking) return;
+
+    const userMsg: AiChatMessage = {
+      id: `u_${Date.now()}`,
+      role: 'user',
+      text: query,
+    };
+    const nextHistory = [...aiMessages, userMsg];
+    setAiMessages(nextHistory);
+    if (!customPrompt) setAiInput('');
+    setIsAiThinking(true);
+
+    try {
+      const res = await askClientAiConsultant({
+        message: query,
+        branchId: selectedBranch?.id,
+        cart: cart.map((c) => ({ productId: c.product.id, quantity: c.quantity })),
+        history: aiMessages.slice(-6).map((m) => ({ role: m.role, text: m.text })),
+      });
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: `a_${Date.now()}`,
+          role: 'assistant',
+          text: res.text,
+          recommendedProducts: res.recommendedProducts || [],
+        },
+      ]);
+    } catch (err: any) {
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: `e_${Date.now()}`,
+          role: 'assistant',
+          text: err?.message || "AI Maslahatchi xizmatiga ulanib bo'lmadi.",
+          isError: true,
+        },
+      ]);
+    } finally {
+      setIsAiThinking(false);
+    }
+  };
+
+  const filteredProducts = products.filter((p) => {
+    const matchCat = selectedCategory === 'all' || p.categoryId === selectedCategory;
+    const q = searchQuery.toLowerCase().trim();
+    const matchSearch =
+      !q ||
+      p.nameUz.toLowerCase().includes(q) ||
+      (p.nameRu && p.nameRu.toLowerCase().includes(q)) ||
+      (p.sku && p.sku.toLowerCase().includes(q)) ||
+      (p.barcode && p.barcode.toLowerCase().includes(q));
+    return matchCat && matchSearch;
+  });
+
+  const addToCart = (product: Product, size?: string, color?: string) => {
+    if (!isProductInStock(product, selectedBranch?.id)) {
+      setCartNotice(`"${product.nameUz}" mahsuloti omborda qolmagan.`);
+      return;
+    }
+    setCartNotice(null);
+
+    const selSize = size || (product.sizes && product.sizes.length > 0 ? product.sizes[0] : undefined);
+    const selColor = color || (product.colors && product.colors.length > 0 ? product.colors[0] : undefined);
+
+    setCart((prev) => {
+      const existingIndex = prev.findIndex(
+        (item) =>
+          item.product.id === product.id &&
+          item.selectedSize === selSize &&
+          item.selectedColor === selColor
+      );
+      if (existingIndex > -1) {
+        return prev.map((item, idx) =>
+          idx === existingIndex ? { ...item, quantity: item.quantity + 1 } : item
+        );
+      }
+      return [...prev, { product, quantity: 1, selectedSize: selSize, selectedColor: selColor }];
+    });
+  };
+
+  const updateCartQty = (productId: string, delta: number, selectedSize?: string, selectedColor?: string) => {
+    setCart((prev) =>
+      prev
+        .map((item) => {
+          if (
+            item.product.id === productId &&
+            item.selectedSize === selectedSize &&
+            item.selectedColor === selectedColor
+          ) {
+            const newQty = item.quantity + delta;
+            return newQty > 0 ? { ...item, quantity: newQty } : null;
+          }
+          return item;
+        })
+        .filter(Boolean) as Array<{ product: Product; quantity: number; selectedSize?: string; selectedColor?: string }>
+    );
+  };
+
+  const getItemQtyInCart = (productId: string) =>
+    cart.filter((i) => i.product.id === productId).reduce((sum, item) => sum + item.quantity, 0);
+
+  const cartSubtotal = cart.reduce(
+    (acc, item) => acc + (item.product.discountPrice || item.product.price) * item.quantity,
+    0
+  );
+  const deliveryFee = 0;
+  const finalCartTotal = Math.max(0, cartSubtotal - discountAmount + deliveryFee);
+  const cartTotalItemsCount = cart.reduce((a, b) => a + b.quantity, 0);
+
+  const applyPromo = () => {
+    setPromoFeedback(null);
+    const code = promoCode.trim().toUpperCase();
+    if (!code) {
+      setPromoFeedback('Promo-kodni kiriting.');
+      return;
+    }
+    const matched = promotions.find((p) => p.active && p.code.toUpperCase() === code);
+    if (!matched) {
+      setDiscountAmount(0);
+      setPromoFeedback('Bunday faol promo-kod topilmadi.');
+      return;
+    }
+    if (cartSubtotal < matched.minOrderAmount) {
+      setPromoFeedback(`Minimal buyurtma summasi: ${matched.minOrderAmount.toLocaleString()} UZS`);
+      return;
+    }
+    const calcDiscount =
+      matched.discountType === 'percent'
+        ? Math.round((cartSubtotal * matched.discountValue) / 100)
+        : matched.discountValue;
+    setDiscountAmount(calcDiscount);
+    setPromoFeedback(`"${matched.code}" qo'llanildi: -${calcDiscount.toLocaleString()} UZS`);
+  };
+
+  const handlePlaceOrder = async () => {
+    if (cart.length === 0) return;
+    setCartNotice(null);
+
+    for (const c of cart) {
+      if (!isProductInStock(c.product, selectedBranch?.id)) {
+        setCartNotice(`"${c.product.nameUz}" mahsuloti omborda tugagan! Savatdan olib tashlang.`);
+        return;
+      }
+    }
+
+    if (finalCartTotal < systemSettings.minOrderAmountClient) {
+      setCartNotice(
+        `Minimal buyurtma summasi: ${systemSettings.minOrderAmountClient.toLocaleString()} UZS. Hozirgi summa: ${finalCartTotal.toLocaleString()} UZS.`
+      );
+      return;
+    }
+
+    if (!customerPhone.trim() || customerPhone.trim().length < 9) {
+      setCartNotice("Iltimos, aloqa uchun telefon raqamingizni kiriting!");
+      return;
+    }
+
+    if (systemSettings.isGeolocationRequiredForClient && !gpsLocation) {
+      setCartNotice("Geolokatsiya majburiy! 'Mening joylashuvimni aniqlash (GPS)' tugmasini bosing.");
+      return;
+    }
+
+    if (!deliveryAddress.trim() || deliveryAddress.trim().length < 4) {
+      setCartNotice("Iltimos, do'kon manzilini kiriting!");
+      return;
+    }
+
+    if (systemSettings.checkoutNoticeEnabled !== false && systemSettings.checkoutNoticeText && !isTermsAccepted) {
+      setCartNotice("Shartlarga rozilik katakchasini belgilang!");
+      return;
+    }
+
+    setIsPlacingOrder(true);
+    try {
+      const orderItems = cart.map((c) => ({
+        productId: c.product.id,
+        productName: `${c.product.nameUz}${c.selectedSize ? ` (${c.selectedSize})` : ''}${c.selectedColor ? ` [${c.selectedColor}]` : ''}`,
+        barcode: c.product.barcode || '',
+        quantity: c.quantity,
+        unitPrice: c.product.discountPrice || c.product.price,
+        totalPrice: (c.product.discountPrice || c.product.price) * c.quantity,
+        image: getAutoProductImage(c.product),
+        selectedSize: c.selectedSize,
+        selectedColor: c.selectedColor,
+      }));
+
+      const tgUserId = (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.id;
+
+      const newOrder = await createOrder({
+        branchId: selectedBranch?.id || branches[0]?.id || '',
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
+        customerTelegramId: tgUserId ? String(tgUserId) : undefined,
+        items: orderItems,
+        subtotal: cartSubtotal,
+        discountTotal: discountAmount,
+        cashbackUsed: 0,
+        deliveryFee,
+        finalTotal: finalCartTotal,
+        paymentMethod,
+        deliveryType: 'standard',
+        deliveryAddress: {
+          address: deliveryAddress.trim(),
+          notes: orderComment.trim(),
+          lat: gpsLocation?.lat,
+          lng: gpsLocation?.lng,
+        },
+      });
+
+      setActiveOrder(newOrder);
+      setMyOrders((prev) => [newOrder, ...prev]);
+      setCart([]);
+      setDiscountAmount(0);
+      setPromoCode('');
+      setActiveTab('order_success');
+    } catch (err: any) {
+      setCartNotice(err?.message || "Buyurtma yuborishda xatolik yuz berdi. Qaytadan urinib ko'ring.");
+    } finally {
+      setIsPlacingOrder(false);
+    }
+  };
+
+  const handleReorder = (order: Order) => {
+    order.items.forEach((item) => {
+      const p = products.find((prod) => prod.id === item.productId);
+      if (p) addToCart(p);
+    });
+    setActiveTab('cart');
+  };
+
+  const handleDownloadNakladnoy = (order: Order) => {
+    exportToExcel({
+      filename: `Nakladnoy_${order.orderNumber}`,
+      title: `NDGROUP B2B — Nakladnoy № ${order.orderNumber}`,
+      subtitle: `Mijoz: ${order.customerName} (${order.customerPhone}) | Manzil: ${order.deliveryAddress?.address || ''}`,
+      columns: [
+        { header: '№', key: 'idx', align: 'center' },
+        { header: 'Mahsulot Nomi', key: 'productName', align: 'left' },
+        { header: 'Soni', key: 'quantity', align: 'center' },
+        { header: 'Birlik Narxi (UZS)', key: 'unitPrice', align: 'right' },
+        { header: 'Jami Summa (UZS)', key: 'totalPrice', align: 'right' },
+      ],
+      data: order.items.map((i, idx) => ({
+        idx: idx + 1,
+        productName: i.productName,
+        quantity: i.quantity,
+        unitPrice: i.unitPrice.toLocaleString('uz-UZ'),
+        totalPrice: i.totalPrice.toLocaleString('uz-UZ'),
+      })),
+      summary: {
+        productName: "JAMI TO'LOV SUMMASI:",
+        totalPrice: `${order.finalTotal.toLocaleString('uz-UZ')} UZS`,
+      },
+    });
+  };
+
+  const navItems: Array<{
+    id: TabType;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+    isActiveCheck?: (tab: TabType) => boolean;
+  }> = [
+    { id: 'catalog', label: 'Katalog', icon: Home },
+    { id: 'cart', label: 'Savat', icon: ShoppingBag, badge: cartTotalItemsCount },
+    { id: 'ai', label: 'AI Maslahat', icon: Bot },
+    {
+      id: 'orders',
+      label: 'Zakazlar',
+      icon: Clock,
+      isActiveCheck: (t) => t === 'orders' || t === 'order_success',
+    },
+    { id: 'profile', label: 'Profil', icon: User },
+  ];
+
+  const brandName = systemSettings.companyName?.trim() || storeSettings.storeName || 'Namdistribution group';
+  const brandCode = storeSettings.storeBadge || 'NDGROUP';
+  const companyInfo =
+    systemSettings.companyInfoText?.trim() ||
+    "Namangan va vodiy bo'ylab ulgurji savdo hamda tezkor distributsiya xizmati.";
+  const contactPhone = systemSettings.contactPhone?.trim() || '';
+  const contactPhoneHref = contactPhone ? `tel:${contactPhone.replace(/[^\d+]/g, '')}` : '';
+
+  return (
+    <div className="relative flex flex-col h-dvh w-full bg-[#F5F6F8] text-neutral-900 font-sans overflow-hidden">
+      {/* 0. DISTINCTIVE CENTERED BRAND SPLASH INTRO */}
+      <AnimatePresence>
+        {showSplash && (
+          <motion.div
+            key="ndgroup-splash"
+            initial={{ opacity: 1 }}
+            exit={{ opacity: 0, scale: 1.04 }}
+            transition={{ duration: 0.42, ease: EASE_OUT_EXPO }}
+            onClick={() => setShowSplash(false)}
+            className="fixed inset-0 z-50 bg-[#0B0D11] flex flex-col items-center justify-center px-6 cursor-pointer select-none overflow-hidden"
+          >
+            {/* Ambient radial focal glow */}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 pointer-events-none"
+              style={{
+                background:
+                  'radial-gradient(circle at 50% 44%, rgba(220, 38, 38, 0.20) 0%, rgba(17, 19, 24, 0.4) 42%, transparent 72%)',
+              }}
+            />
+
+            <div className="relative flex flex-col items-center text-center">
+              {/* Precision Orbital Emblem + Official Logo */}
+              <div className="relative w-36 h-36 flex items-center justify-center">
+                {/* Rotating dashed outer calibration ring */}
+                <motion.svg
+                  viewBox="0 0 144 144"
+                  className="absolute inset-0 w-full h-full"
+                  initial={{ rotate: -30, opacity: 0 }}
+                  animate={{ rotate: 90, opacity: 0.55 }}
+                  transition={{ duration: 1.5, ease: EASE_OUT_EXPO }}
+                >
+                  <circle
+                    cx="72"
+                    cy="72"
+                    r="68"
+                    fill="none"
+                    stroke="rgba(255,255,255,0.18)"
+                    strokeWidth="1"
+                    strokeDasharray="4 6"
+                  />
+                </motion.svg>
+
+                {/* Crimson sweep arc */}
+                <motion.svg
+                  viewBox="0 0 144 144"
+                  className="absolute inset-0 w-full h-full -rotate-90"
+                >
+                  <motion.circle
+                    cx="72"
+                    cy="72"
+                    r="60"
+                    fill="none"
+                    stroke="#DC2626"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    initial={{ pathLength: 0, opacity: 0.3 }}
+                    animate={{ pathLength: 1, opacity: 1 }}
+                    transition={{ duration: 1.05, ease: EASE_OUT_EXPO }}
+                  />
+                </motion.svg>
+
+                {/* Central Logo Container */}
+                <motion.div
+                  initial={{ scale: 0.55, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 220, damping: 18, delay: 0.08 }}
+                  className="relative w-24 h-24 rounded-full bg-white p-1 ring-2 ring-red-600/90 shadow-2xl shadow-red-600/25 overflow-hidden"
+                >
+                  <img
+                    src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+                    alt={brandName}
+                    className="w-full h-full object-cover rounded-full"
+                  />
+                  {/* Diagonal light sheen sweep */}
+                  <motion.div
+                    aria-hidden="true"
+                    initial={{ x: '-140%' }}
+                    animate={{ x: '160%' }}
+                    transition={{ duration: 0.85, delay: 0.35, ease: 'easeInOut' }}
+                    className="absolute inset-y-0 w-10 bg-gradient-to-r from-transparent via-white/50 to-transparent skew-x-[-20deg] pointer-events-none"
+                  />
+                </motion.div>
+              </div>
+
+              {/* Brand Wordmark & Line Reveal */}
+              <motion.div
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.45, delay: 0.28, ease: EASE_OUT_EXPO }}
+                className="mt-5 space-y-1.5"
+              >
+                <div className="text-xs font-mono font-bold tracking-[0.28em] text-red-500 uppercase">
+                  {brandCode}
+                </div>
+                <h1 className="text-xl font-extrabold text-white tracking-tight">
+                  {brandName}
+                </h1>
+              </motion.div>
+
+              {/* Center-out hairline progress bar */}
+              <motion.div
+                initial={{ scaleX: 0, opacity: 0 }}
+                animate={{ scaleX: 1, opacity: 1 }}
+                transition={{ duration: 1.1, delay: 0.2, ease: EASE_OUT_EXPO }}
+                className="mt-5 w-32 h-[2px] bg-gradient-to-r from-transparent via-red-600 to-transparent origin-center"
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* 1. COMPACT PINNED TOP BAR (Respects <= 15% mobile sticky cap) */}
+      <header className="sticky top-0 z-30 shrink-0 bg-[#111318] text-white border-b border-white/10 shadow-sm">
+        <div className="max-w-5xl mx-auto px-3.5 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <motion.button
+              whileTap={{ scale: 0.94 }}
+              onClick={() => setActiveTab('catalog')}
+              className="w-9 h-9 rounded-full bg-white p-0.5 ring-2 ring-red-600 shrink-0 overflow-hidden shadow-sm cursor-pointer"
+              aria-label="Katalogga o'tish"
+            >
+              <img
+                src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+                alt={brandName}
+                className="w-full h-full object-cover rounded-full"
+              />
+            </motion.button>
+            <div className="min-w-0">
+              <div className="font-extrabold text-sm text-white tracking-tight truncate">
+                {brandName}
+              </div>
+              <div className="text-[11px] text-neutral-400 font-medium truncate">
+                <span className="text-red-500 font-bold">{brandCode}</span>
+                <span aria-hidden="true"> · </span>
+                <span>{customerName}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {branches.length > 1 && (
+              <select
+                value={selectedBranch?.id || ''}
+                onChange={(e) => {
+                  const found = branches.find((b) => b.id === e.target.value) || null;
+                  setSelectedBranch(found);
+                }}
+                aria-label="Filialni tanlash"
+                className="bg-[#1B1F27] text-neutral-100 text-[11px] font-bold px-2.5 py-2 min-h-[40px] rounded-xl border border-white/10 focus:outline-none focus:border-red-600 max-w-[130px] truncate"
+              >
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <motion.button
+              whileTap={{ scale: 0.92 }}
+              onClick={() => loadData(false)}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#1B1F27] hover:bg-red-600 text-neutral-200 hover:text-white border border-white/10 transition-colors cursor-pointer"
+              title="Katalogni yangilash"
+              aria-label="Katalogni yangilash"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoadingCatalog ? 'animate-spin' : ''}`} />
+            </motion.button>
+          </div>
+        </div>
+      </header>
+
+      {/* 2. SCROLLABLE MAIN WORKSPACE (Independent scroll container so footer stays glued) */}
+      <main className="flex-1 min-h-0 overflow-y-auto overscroll-contain pb-36">
+        <div className="max-w-5xl mx-auto w-full">
+          <AnimatePresence mode="wait" initial={false}>
+            {/* TAB 1: CATALOG */}
+            {activeTab === 'catalog' && (
+              <motion.div
+                key="tab-catalog"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                className="p-3 sm:p-5 space-y-4"
+              >
+                {/* Company Info & Contact Phone Banner */}
+                <div className="bg-[#111318] text-white rounded-2xl p-4 border border-neutral-800 relative overflow-hidden shadow-sm">
+                  <div
+                    aria-hidden="true"
+                    className="absolute -right-8 -top-8 w-36 h-36 rounded-full pointer-events-none"
+                    style={{
+                      background: 'radial-gradient(circle, rgba(220,38,38,0.22) 0%, transparent 70%)',
+                    }}
+                  />
+                  <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-red-400 uppercase tracking-wider">
+                        <Building2 className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                        <span className="truncate">{brandName}</span>
+                      </div>
+                      <p className="text-xs sm:text-[13px] text-neutral-200 leading-relaxed font-medium">
+                        {companyInfo}
+                      </p>
+                    </div>
+
+                    {contactPhone && (
+                      <motion.a
+                        whileTap={{ scale: 0.96 }}
+                        href={contactPhoneHref}
+                        className="self-start sm:self-center min-h-[44px] bg-red-600 hover:bg-red-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors whitespace-nowrap shrink-0 shadow-md shadow-red-600/20"
+                      >
+                        <PhoneCall className="w-4 h-4 shrink-0" />
+                        <div className="text-left leading-tight">
+                          <span className="block text-[10px] text-red-100 font-semibold">
+                            Bog&apos;lanish uchun
+                          </span>
+                          <span className="block font-mono font-extrabold tabular-nums">
+                            {contactPhone}
+                          </span>
+                        </div>
+                      </motion.a>
+                    )}
+                  </div>
+                </div>
+
+                {/* Partner Brands Animated Carousel */}
+                <PartnerBrandsCarousel
+                  brands={partnerBrands}
+                  onSelectBrand={(name) => {
+                    setSelectedCategory('all');
+                    setSearchQuery(name);
+                  }}
+                />
+
+                {/* Quick Phone + Search Controls */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="bg-white px-3 py-2 min-h-[44px] rounded-xl border border-neutral-200 flex items-center justify-between text-xs gap-2 focus-within:border-red-600 transition-colors">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <Smartphone className="w-4 h-4 text-red-600 shrink-0" />
+                      <input
+                        type="text"
+                        value={customerPhone}
+                        onChange={(e) => {
+                          setCustomerPhone(e.target.value);
+                          localStorage.setItem('tg_user_phone', e.target.value);
+                        }}
+                        placeholder="Do'kon telefon raqami (+998...)"
+                        className="bg-transparent font-mono font-bold text-neutral-900 focus:outline-none w-full tabular-nums"
+                      />
+                    </div>
+                    <span className="text-[11px] text-neutral-500 font-semibold whitespace-nowrap shrink-0">
+                      Hamkor
+                    </span>
+                  </div>
+
+                  <div className="relative flex items-center">
+                    <Search className="w-4 h-4 absolute left-3.5 text-neutral-400 pointer-events-none" />
+                    <input
+                      type="text"
+                      placeholder="Mahsulot nomi yoki shtrix-kod..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="w-full min-h-[44px] bg-white text-xs font-medium text-neutral-900 pl-9 pr-9 py-2 rounded-xl border border-neutral-200 focus:outline-none focus:border-red-600 transition-colors"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2 p-1.5 text-neutral-400 hover:text-neutral-800 rounded-lg"
+                        aria-label="Qidiruvni tozalash"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Animated Category Filter Strip */}
+                <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-1">
+                  <button
+                    onClick={() => setSelectedCategory('all')}
+                    className={`relative px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      selectedCategory === 'all'
+                        ? 'text-white'
+                        : 'bg-white text-neutral-700 border border-neutral-200 hover:border-neutral-300'
+                    }`}
+                  >
+                    {selectedCategory === 'all' && (
+                      <motion.span
+                        layoutId="activeCategoryBg"
+                        transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                        className="absolute inset-0 bg-red-600 rounded-xl shadow-sm shadow-red-600/20"
+                      />
+                    )}
+                    <span className="relative z-10 tabular-nums">Barchasi ({products.length})</span>
+                  </button>
+
+                  {categories.map((c) => {
+                    const active = selectedCategory === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        onClick={() => setSelectedCategory(c.id)}
+                        className={`relative px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                          active
+                            ? 'text-white'
+                            : 'bg-white text-neutral-700 border border-neutral-200 hover:border-neutral-300'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="activeCategoryBg"
+                            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                            className="absolute inset-0 bg-red-600 rounded-xl shadow-sm shadow-red-600/20"
+                          />
+                        )}
+                        <span className="relative z-10">{c.nameUz}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {loadError && (
+                  <div className="bg-red-50 border border-red-200 text-red-800 p-3.5 rounded-2xl text-xs font-semibold flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                    <span>{loadError}</span>
+                  </div>
+                )}
+
+                {/* Products Grid */}
+                {isLoadingCatalog ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                    {[1, 2, 3, 4, 5, 6].map((idx) => (
+                      <div
+                        key={idx}
+                        className="bg-white border border-neutral-200 rounded-2xl p-3 space-y-3 animate-pulse"
+                      >
+                        <div className="aspect-[4/3] rounded-xl bg-neutral-100" />
+                        <div className="h-3 bg-neutral-100 rounded w-3/4" />
+                        <div className="h-3 bg-neutral-100 rounded w-1/2" />
+                        <div className="h-10 bg-neutral-100 rounded-xl" />
+                      </div>
+                    ))}
+                  </div>
+                ) : filteredProducts.length === 0 ? (
+                  <div className="bg-white border border-neutral-200 rounded-2xl p-10 text-center space-y-2.5">
+                    <Package className="w-10 h-10 text-neutral-300 mx-auto" />
+                    <p className="font-bold text-neutral-900 text-sm">
+                      {products.length === 0
+                        ? "Hozircha katalogda mahsulotlar mavjud emas"
+                        : "Qidiruv bo'yicha mahsulot topilmadi"}
+                    </p>
+                    <p className="text-xs text-neutral-500 max-w-sm mx-auto">
+                      {products.length === 0
+                        ? "Mahsulotlar SalesDoctor bazasidan sinxronlangandan so'ng bu yerda ko'rinadi."
+                        : "Boshqa kalit so'z yoki kategoriya tanlab ko'ring."}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                    {filteredProducts.map((p, index) => {
+                      const qtyInCart = getItemQtyInCart(p.id);
+                      const stock = getTotalStock(p, selectedBranch?.id);
+                      const isOutOfStock = stock <= 0;
+                      const hasVariants = (p.sizes && p.sizes.length > 0) || (p.colors && p.colors.length > 0);
+                      const imgSrc = failedImages[p.id] ? '' : getAutoProductImage(p);
+
+                      return (
+                        <motion.div
+                          key={p.id}
+                          initial={{ opacity: 0, y: 12 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{
+                            duration: 0.22,
+                            delay: Math.min(index * 0.02, 0.24),
+                            ease: EASE_OUT_EXPO,
+                          }}
+                          className={`bg-white border border-neutral-200/90 rounded-2xl p-2.5 sm:p-3 flex flex-col justify-between relative group transition-all duration-200 ${
+                            isOutOfStock
+                              ? 'opacity-75 bg-neutral-50'
+                              : 'hover:-translate-y-0.5 hover:border-red-500/60 hover:shadow-md'
+                          }`}
+                        >
+                          {p.isPromotional && !isOutOfStock && (
+                            <span className="absolute top-3 left-3 bg-red-600 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md z-10 tracking-wide">
+                              AKSIYA
+                            </span>
+                          )}
+
+                          {isOutOfStock && (
+                            <span className="absolute top-3 left-3 bg-neutral-900 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md z-10">
+                              TUGAGAN
+                            </span>
+                          )}
+
+                          <div
+                            className="cursor-pointer"
+                            onClick={() => {
+                              setSelectedProductModal(p);
+                              setModalSize(p.sizes && p.sizes.length > 0 ? p.sizes[0] : '');
+                              setModalColor(p.colors && p.colors.length > 0 ? p.colors[0] : '');
+                            }}
+                          >
+                            <div className="w-full aspect-[4/3] rounded-xl overflow-hidden mb-2.5 bg-[#F7F8FA] relative border border-neutral-100 flex items-center justify-center p-2">
+                              {imgSrc ? (
+                                <img
+                                  src={imgSrc}
+                                  alt={p.nameUz}
+                                  referrerPolicy="no-referrer"
+                                  onError={() => setFailedImages((prev) => ({ ...prev, [p.id]: true }))}
+                                  className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-200"
+                                />
+                              ) : (
+                                <Package className="w-10 h-10 text-neutral-300" />
+                              )}
+                            </div>
+
+                            {p.sku && (
+                              <div className="text-[10px] text-neutral-400 font-mono tabular-nums truncate mb-0.5">
+                                {p.sku}
+                              </div>
+                            )}
+
+                            <h3 className="text-xs sm:text-[13px] font-bold text-neutral-900 line-clamp-2 leading-snug min-h-[2.2rem] mb-1">
+                              {p.nameUz}
+                            </h3>
+
+                            <div className="text-[11px] text-neutral-500 font-medium tabular-nums mb-1.5">
+                              Qoldiq: <span className="font-bold text-neutral-800">{stock}</span> {p.unit || 'dona'}
+                            </div>
+                          </div>
+
+                          <div className="mt-auto pt-2 border-t border-neutral-100">
+                            <div className="flex items-baseline justify-between gap-1 mb-2">
+                              <span className="text-sm font-extrabold text-neutral-950 font-mono tabular-nums truncate">
+                                {(p.discountPrice || p.price).toLocaleString()} <span className="text-[11px] font-bold">UZS</span>
+                              </span>
+                              <span className="text-[10px] text-neutral-500 font-medium shrink-0">
+                                /{p.unit || 'dona'}
+                              </span>
+                            </div>
+
+                            {isOutOfStock ? (
+                              <button
+                                disabled
+                                className="w-full min-h-[40px] bg-neutral-100 text-neutral-500 font-bold py-2 rounded-xl text-xs flex items-center justify-center cursor-not-allowed border border-neutral-200"
+                              >
+                                Tugagan (0 {p.unit || 'dona'})
+                              </button>
+                            ) : qtyInCart === 0 ? (
+                              <motion.button
+                                whileTap={{ scale: 0.96 }}
+                                onClick={() => {
+                                  if (hasVariants) {
+                                    setSelectedProductModal(p);
+                                    setModalSize(p.sizes && p.sizes.length > 0 ? p.sizes[0] : '');
+                                    setModalColor(p.colors && p.colors.length > 0 ? p.colors[0] : '');
+                                  } else {
+                                    addToCart(p);
+                                  }
+                                }}
+                                className="w-full min-h-[40px] bg-[#111318] hover:bg-red-600 text-white font-bold py-2 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                              >
+                                <Plus className="w-4 h-4 stroke-[2.5]" />
+                                <span>{hasVariants ? 'Tanlash' : 'Savatga'}</span>
+                              </motion.button>
+                            ) : (
+                              <div className="flex items-center justify-between bg-neutral-100 p-1 rounded-xl border border-neutral-200 min-h-[40px]">
+                                <motion.button
+                                  whileTap={{ scale: 0.88 }}
+                                  onClick={() =>
+                                    updateCartQty(
+                                      p.id,
+                                      -1,
+                                      cart.find((i) => i.product.id === p.id)?.selectedSize,
+                                      cart.find((i) => i.product.id === p.id)?.selectedColor
+                                    )
+                                  }
+                                  className="w-8 h-8 bg-white text-neutral-800 rounded-lg flex items-center justify-center font-bold text-sm border border-neutral-200 hover:text-red-600 cursor-pointer"
+                                  aria-label="Kamaytirish"
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </motion.button>
+                                <motion.span
+                                  key={qtyInCart}
+                                  initial={{ scale: 0.75, opacity: 0.5 }}
+                                  animate={{ scale: 1, opacity: 1 }}
+                                  transition={{ type: 'spring', stiffness: 450, damping: 22 }}
+                                  className="text-xs font-black text-neutral-900 tabular-nums"
+                                >
+                                  {qtyInCart}
+                                </motion.span>
+                                <motion.button
+                                  whileTap={{ scale: 0.88 }}
+                                  onClick={() => addToCart(p)}
+                                  className="w-8 h-8 bg-red-600 text-white rounded-lg flex items-center justify-center font-bold text-sm hover:bg-red-700 cursor-pointer"
+                                  aria-label="Ko'paytirish"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </motion.button>
+                              </div>
+                            )}
+                          </div>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+                )}
+              </motion.div>
+            )}
+
+            {/* TAB 2: CART & CHECKOUT */}
+            {activeTab === 'cart' && (
+              <motion.div
+                key="tab-cart"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                className="p-4 sm:p-5 max-w-2xl mx-auto space-y-4"
+              >
+                <div className="flex items-center justify-between pb-2.5 border-b border-neutral-200">
+                  <h2 className="font-extrabold text-base text-neutral-900 flex items-center gap-2">
+                    <ShoppingBag className="w-5 h-5 text-red-600" />
+                    <span>Savat va Rasmiylashtirish</span>
+                  </h2>
+                  {cart.length > 0 && (
+                    <button
+                      onClick={() => setCart([])}
+                      className="min-h-[40px] px-2.5 text-xs text-red-600 hover:bg-red-50 rounded-xl flex items-center gap-1 font-bold transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Tozalash</span>
+                    </button>
+                  )}
+                </div>
+
+                {cart.length === 0 ? (
+                  <div className="bg-white border border-neutral-200 rounded-2xl text-center py-12 px-6 space-y-3">
+                    <div className="w-16 h-16 bg-neutral-100 text-neutral-700 rounded-full flex items-center justify-center mx-auto">
+                      <ShoppingBag className="w-8 h-8" />
+                    </div>
+                    <p className="text-neutral-600 text-xs font-medium">Savatchangiz bo&apos;sh</p>
+                    <motion.button
+                      whileTap={{ scale: 0.96 }}
+                      onClick={() => setActiveTab('catalog')}
+                      className="min-h-[44px] bg-red-600 hover:bg-red-700 text-white font-bold px-6 py-2.5 rounded-xl text-xs transition-colors cursor-pointer"
+                    >
+                      Katalogga o&apos;tish
+                    </motion.button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-bold text-neutral-700">Tanlangan mahsulotlar:</h3>
+                      <AnimatePresence>
+                        {cart.map((item, idx) => {
+                          const imgSrc = failedImages[item.product.id] ? '' : getAutoProductImage(item.product);
+                          return (
+                            <motion.div
+                              layout
+                              key={`${item.product.id}_${item.selectedSize}_${item.selectedColor}_${idx}`}
+                              initial={{ opacity: 0, y: 8 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={{ opacity: 0, x: -20 }}
+                              transition={{ duration: 0.16 }}
+                              className="bg-white p-3 rounded-2xl border border-neutral-200 flex items-center justify-between gap-3"
+                            >
+                              {imgSrc ? (
+                                <img
+                                  src={imgSrc}
+                                  alt={item.product.nameUz}
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setFailedImages((prev) => ({ ...prev, [item.product.id]: true }))
+                                  }
+                                  className="w-12 h-12 object-contain p-1 rounded-xl bg-neutral-50 shrink-0 border border-neutral-200"
+                                />
+                              ) : (
+                                <div className="w-12 h-12 rounded-xl bg-neutral-50 border border-neutral-200 flex items-center justify-center text-neutral-300 shrink-0">
+                                  <Package className="w-6 h-6" />
+                                </div>
+                              )}
+                              <div className="flex-1 min-w-0">
+                                <h4 className="text-xs font-bold text-neutral-900 truncate">{item.product.nameUz}</h4>
+                                {(item.selectedSize || item.selectedColor) && (
+                                  <div className="text-[11px] text-neutral-500">
+                                    {[item.selectedSize, item.selectedColor].filter(Boolean).join(' · ')}
+                                  </div>
+                                )}
+                                <p className="text-xs text-red-600 font-extrabold font-mono tabular-nums mt-0.5">
+                                  {((item.product.discountPrice || item.product.price) * item.quantity).toLocaleString()} UZS
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 bg-neutral-100 p-1 rounded-xl border border-neutral-200">
+                                <button
+                                  onClick={() => updateCartQty(item.product.id, -1, item.selectedSize, item.selectedColor)}
+                                  className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-neutral-700 hover:text-red-600 border border-neutral-200 cursor-pointer"
+                                  aria-label="Kamaytirish"
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </button>
+                                <span className="text-xs font-bold text-neutral-900 w-5 text-center tabular-nums">
+                                  {item.quantity}
+                                </span>
+                                <button
+                                  onClick={() => addToCart(item.product, item.selectedSize, item.selectedColor)}
+                                  className="w-8 h-8 bg-red-600 text-white rounded-lg flex items-center justify-center hover:bg-red-700 cursor-pointer"
+                                  aria-label="Ko'paytirish"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </motion.div>
+                          );
+                        })}
+                      </AnimatePresence>
+                    </div>
+
+                    {/* Delivery Details & Real GPS */}
+                    <div className="bg-white p-4 rounded-2xl border border-neutral-200 space-y-3.5">
+                      <div className="bg-neutral-50 p-3 rounded-2xl border border-neutral-200 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-extrabold text-neutral-900 flex items-center gap-1.5">
+                            <MapPin className="w-4 h-4 text-red-600" />
+                            <span>Do&apos;kon Geolokatsiyasi (GPS)</span>
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold ${
+                              systemSettings.isGeolocationRequiredForClient ? 'text-red-600' : 'text-neutral-500'
+                            }`}
+                          >
+                            {systemSettings.isGeolocationRequiredForClient ? 'Majburiy' : 'Ixtiyoriy'}
+                          </span>
+                        </div>
+
+                        {gpsLocation ? (
+                          <div className="bg-emerald-50 border border-emerald-300 p-2.5 rounded-xl flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                              <div>
+                                <div className="text-xs font-bold text-emerald-950">Geolokatsiya aniqlandi</div>
+                                <div className="text-[11px] font-mono text-emerald-800 tabular-nums">
+                                  {gpsLocation.lat}, {gpsLocation.lng}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleGetGpsLocation}
+                              className="text-xs font-bold text-emerald-800 underline hover:text-emerald-950 min-h-[36px] px-2 cursor-pointer"
+                            >
+                              Yangilash
+                            </button>
+                          </div>
+                        ) : (
+                          <motion.button
+                            whileTap={{ scale: 0.98 }}
+                            type="button"
+                            onClick={handleGetGpsLocation}
+                            disabled={isGettingGps}
+                            className="w-full min-h-[44px] bg-[#111318] hover:bg-neutral-800 text-white font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                          >
+                            <MapPin className="w-4 h-4 text-red-500" />
+                            <span>{isGettingGps ? 'Aniqlanmoqda...' : 'Mening Joylashuvimni Aniqlash (GPS)'}</span>
+                          </motion.button>
+                        )}
+
+                        {gpsNotice && (
+                          <p className="text-[11px] font-medium text-red-800 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+                            {gpsNotice}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-bold text-neutral-700 block mb-1">
+                          Do&apos;kon / Mijoz nomi:
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={customerName}
+                          onChange={(e) => {
+                            setCustomerName(e.target.value);
+                            localStorage.setItem('tg_user_name', e.target.value);
+                          }}
+                          placeholder="Do'kon nomi yoki ismingiz"
+                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-red-600 font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-bold text-neutral-700 block mb-1">
+                          Telefon raqamingiz (*):
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={customerPhone}
+                          onChange={(e) => {
+                            setCustomerPhone(e.target.value);
+                            localStorage.setItem('tg_user_phone', e.target.value);
+                          }}
+                          placeholder="+998 90 ..."
+                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-red-600 font-mono font-bold tabular-nums"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-bold text-neutral-700 block mb-1">
+                          Do&apos;kon manzili (*):
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={deliveryAddress}
+                          onChange={(e) => {
+                            setDeliveryAddress(e.target.value);
+                            localStorage.setItem('tg_user_address', e.target.value);
+                          }}
+                          placeholder="Shahar/tuman, ko'cha, mo'ljal"
+                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-red-600 font-medium"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-bold text-neutral-700 block mb-1">To&apos;lov usuli:</label>
+                        <div className="grid grid-cols-3 gap-2">
+                          {[
+                            { id: 'cash', label: 'Naqd' },
+                            { id: 'click', label: 'Karta / Click' },
+                            { id: 'bank_transfer', label: 'Perexod' },
+                          ].map((pm) => (
+                            <button
+                              key={pm.id}
+                              type="button"
+                              onClick={() => setPaymentMethod(pm.id as PaymentMethod)}
+                              className={`py-2 min-h-[42px] rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                                paymentMethod === pm.id
+                                  ? 'bg-red-600 text-white border-red-600'
+                                  : 'bg-neutral-50 text-neutral-700 border-neutral-200 hover:border-neutral-300'
+                              }`}
+                            >
+                              {pm.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-bold text-neutral-700 block mb-1">Izoh (Ixtiyoriy):</label>
+                        <input
+                          type="text"
+                          value={orderComment}
+                          onChange={(e) => setOrderComment(e.target.value)}
+                          placeholder="Qo'shimcha ma'lumot..."
+                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-2.5 rounded-xl border border-neutral-300 focus:outline-none focus:border-red-600"
+                        />
+                      </div>
+                    </div>
+
+                    {finalCartTotal < systemSettings.minOrderAmountClient && (
+                      <div className="bg-amber-50 border border-amber-300 text-amber-900 p-3 rounded-2xl text-xs font-bold space-y-1">
+                        <div className="flex items-center gap-1.5 font-extrabold text-amber-950">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                          <span>Minimal Buyurtma Limiti:</span>
+                        </div>
+                        <p className="text-[11px] font-medium text-amber-800">
+                          Minimal buyurtma summasi: <strong>{systemSettings.minOrderAmountClient.toLocaleString()} UZS</strong>.
+                        </p>
+                      </div>
+                    )}
+
+                    {promotions.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={promoCode}
+                            onChange={(e) => setPromoCode(e.target.value)}
+                            placeholder="Promo-kod kiriting..."
+                            className="flex-1 bg-white text-xs text-neutral-900 px-3 py-2.5 min-h-[44px] rounded-xl border border-neutral-200 uppercase font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={applyPromo}
+                            className="min-h-[44px] bg-neutral-900 hover:bg-neutral-800 text-white font-bold px-4 py-2 rounded-xl text-xs cursor-pointer"
+                          >
+                            Qo&apos;llash
+                          </button>
+                        </div>
+                        {promoFeedback && <p className="text-[11px] font-semibold text-neutral-800 px-1">{promoFeedback}</p>}
+                      </div>
+                    )}
+
+                    <div className="bg-white p-4 rounded-2xl border border-neutral-200 space-y-1.5 text-xs text-neutral-700">
+                      <div className="flex justify-between">
+                        <span>Mahsulotlar:</span>
+                        <span className="font-bold tabular-nums">{cartSubtotal.toLocaleString()} UZS</span>
+                      </div>
+                      {discountAmount > 0 && (
+                        <div className="flex justify-between text-red-600 font-bold tabular-nums">
+                          <span>Chegirma:</span>
+                          <span>-{discountAmount.toLocaleString()} UZS</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between font-black text-sm text-neutral-950 pt-2 border-t border-neutral-200 tabular-nums">
+                        <span>Jami to&apos;lov:</span>
+                        <span>{finalCartTotal.toLocaleString()} UZS</span>
+                      </div>
+                    </div>
+
+                    {systemSettings.checkoutNoticeEnabled !== false && systemSettings.checkoutNoticeText && (
+                      <div className="bg-amber-50 border border-amber-300 p-3.5 rounded-2xl space-y-2 text-xs">
+                        <div className="flex items-center gap-1.5 font-extrabold text-amber-950">
+                          <Info className="w-4 h-4 text-amber-600 shrink-0" />
+                          <span>Eslatma va Shartlar:</span>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-xl border border-amber-200 text-[11px] text-neutral-800 whitespace-pre-line leading-relaxed">
+                          {systemSettings.checkoutNoticeText}
+                        </div>
+                        <label className="flex items-start gap-2 pt-1 cursor-pointer select-none min-h-[40px]">
+                          <input
+                            type="checkbox"
+                            checked={isTermsAccepted}
+                            onChange={(e) => setIsTermsAccepted(e.target.checked)}
+                            className="mt-0.5 w-4 h-4 accent-red-600 rounded border-neutral-400 shrink-0 cursor-pointer"
+                          />
+                          <span className="text-xs font-extrabold text-neutral-900 leading-tight">
+                            Shartlar bilan tanishdim va roziman (*)
+                          </span>
+                        </label>
+                      </div>
+                    )}
+
+                    {cartNotice && (
+                      <div className="bg-red-50 border border-red-300 text-red-800 px-3.5 py-2.5 rounded-2xl text-xs font-bold">
+                        {cartNotice}
+                      </div>
+                    )}
+
+                    <motion.button
+                      whileTap={{ scale: 0.98 }}
+                      onClick={handlePlaceOrder}
+                      disabled={isPlacingOrder}
+                      className="w-full min-h-[48px] bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-black text-sm py-3.5 rounded-2xl shadow-lg shadow-red-600/20 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-5 h-5 stroke-[2.5]" />
+                      <span>
+                        {isPlacingOrder
+                          ? 'Yuborilmoqda...'
+                          : `BUYURTMANI TASDIQLASH (${finalCartTotal.toLocaleString()} UZS)`}
+                      </span>
+                    </motion.button>
+                  </>
+                )}
+              </motion.div>
+            )}
+
+            {/* TAB 3: ORDER SUCCESS */}
+            {activeTab === 'order_success' && activeOrder && (
+              <motion.div
+                key="tab-order-success"
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.25, ease: EASE_OUT_EXPO }}
+                className="p-4 sm:p-5 max-w-xl mx-auto space-y-4"
+              >
+                <div className="bg-[#111318] border border-neutral-800 p-6 rounded-3xl text-center space-y-3 shadow-lg text-white">
+                  <motion.div
+                    initial={{ scale: 0 }}
+                    animate={{ scale: 1 }}
+                    transition={{ type: 'spring', stiffness: 260, damping: 16 }}
+                    className="w-16 h-16 bg-red-600 text-white rounded-full flex items-center justify-center mx-auto font-bold shadow-lg shadow-red-600/30"
+                  >
+                    <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="3">
+                      <motion.path
+                        d="M5 13l4 4L19 7"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        initial={{ pathLength: 0 }}
+                        animate={{ pathLength: 1 }}
+                        transition={{ duration: 0.45, delay: 0.15, ease: EASE_OUT_EXPO }}
+                      />
+                    </svg>
+                  </motion.div>
+                  <h2 className="text-lg font-black text-white">BUYURTMANGIZ QABUL QILINDI!</h2>
+                  <p className="text-xs text-neutral-300 font-mono font-bold tabular-nums">
+                    Buyurtma №: {activeOrder.orderNumber}
+                  </p>
+                </div>
+
+                <div className="bg-white p-4 rounded-3xl border border-neutral-200 space-y-3">
+                  <h3 className="text-xs font-bold text-neutral-800">Yetkazib berish ma&apos;lumotlari:</h3>
+                  <div className="bg-neutral-50 p-3 rounded-2xl border border-neutral-200 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-neutral-500">Kuryer:</span>
+                      <strong className="text-neutral-900 font-bold">
+                        {activeOrder.courierName || 'Tez orada biriktiriladi'}
+                      </strong>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-neutral-500">Jami summa:</span>
+                      <span className="text-red-600 font-bold font-mono tabular-nums">
+                        {activeOrder.finalTotal.toLocaleString()} UZS
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2">
+                    {activeOrder.courierPhone && (
+                      <a
+                        href={`tel:${activeOrder.courierPhone}`}
+                        className="flex-1 min-h-[44px] bg-neutral-100 hover:bg-neutral-200 border border-neutral-300 text-neutral-900 text-xs font-bold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
+                      >
+                        <PhoneCall className="w-3.5 h-3.5 text-red-600" />
+                        <span>Kuryerga tel</span>
+                      </a>
+                    )}
+
+                    <button
+                      onClick={() => handleDownloadNakladnoy(activeOrder)}
+                      className="flex-1 min-h-[44px] bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold py-2.5 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Nakladnoy Excel</span>
+                    </button>
+                  </div>
+                </div>
+
+                <motion.button
+                  whileTap={{ scale: 0.98 }}
+                  onClick={() => setActiveTab('catalog')}
+                  className="w-full min-h-[48px] bg-red-600 hover:bg-red-700 text-white font-bold text-xs py-3 rounded-2xl shadow-md cursor-pointer"
+                >
+                  Katalogga qaytish
+                </motion.button>
+              </motion.div>
+            )}
+
+            {/* TAB 4: AI MASLAHATCHI */}
+            {activeTab === 'ai' && (
+              <motion.div
+                key="tab-ai"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                className="p-3.5 sm:p-5 max-w-2xl mx-auto space-y-3 flex flex-col"
+              >
+                <div className="bg-[#111318] text-white p-3.5 rounded-2xl border border-neutral-800 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0">
+                      <Bot className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="text-xs font-extrabold text-white truncate">AI Maslahatchi</h2>
+                      <p className="text-[11px] text-neutral-400 truncate tabular-nums">
+                        Real ombor bazasi · {products.length} ta mahsulot
+                      </p>
+                    </div>
+                  </div>
+                  {aiMessages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setAiMessages([])}
+                      className="min-h-[36px] text-[11px] font-bold text-neutral-300 hover:text-white px-2.5 py-1.5 rounded-lg bg-neutral-800 shrink-0 cursor-pointer"
+                    >
+                      Tozalash
+                    </button>
+                  )}
+                </div>
+
+                {aiMessages.length === 0 ? (
+                  <div className="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3">
+                    <div className="space-y-1">
+                      <h3 className="text-xs font-extrabold text-neutral-900">
+                        Do&apos;koningiz uchun mahsulot tanlashda yordam beraman
+                      </h3>
+                      <p className="text-[11px] text-neutral-600 leading-relaxed">
+                        Faqat hozir SalesDoctor omborida mavjud real mahsulotlar, narxlar va qoldiqlar asosida tavsiya beraman.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2">
+                      {[
+                        "Omborda bor eng xaridorgir mahsulotlarni tavsiya qiling",
+                        "Narxi eng hamyonbop top tovarlarni ko'rsating",
+                        "Qaysi brend va kategoriyalarda qoldiq ko'proq?",
+                        "Savatdagi buyurtmamga qo'shimcha mos mahsulot tanlab bering",
+                      ].map((q) => (
+                        <motion.button
+                          whileTap={{ scale: 0.98 }}
+                          key={q}
+                          type="button"
+                          onClick={() => handleSendAiPrompt(q)}
+                          disabled={isAiThinking}
+                          className="min-h-[44px] text-left text-xs font-semibold text-neutral-800 bg-neutral-50 hover:bg-red-50 hover:text-red-700 border border-neutral-200 hover:border-red-200 px-3 py-2.5 rounded-xl transition-colors cursor-pointer"
+                        >
+                          {q}
+                        </motion.button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {aiMessages.map((msg) => (
+                      <motion.div
+                        key={msg.id}
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
+                        className="space-y-2"
+                      >
+                        <div
+                          className={`p-3 rounded-2xl text-xs leading-relaxed ${
+                            msg.role === 'user'
+                              ? 'bg-[#111318] text-white ml-8 font-medium'
+                              : msg.isError
+                              ? 'bg-red-50 border border-red-200 text-red-900 mr-4 font-semibold'
+                              : 'bg-white border border-neutral-200 text-neutral-900 mr-4'
+                          }`}
+                        >
+                          <p className="whitespace-pre-line">{msg.text}</p>
+                        </div>
+
+                        {msg.recommendedProducts && msg.recommendedProducts.length > 0 && (
+                          <div className="space-y-1.5 mr-4">
+                            <div className="text-[11px] font-bold text-neutral-500 px-1">
+                              Tavsiya etilgan mahsulotlar
+                            </div>
+                            {msg.recommendedProducts.map((rp) => {
+                              const stock = getTotalStock(rp, selectedBranch?.id);
+                              const inCartQty = getItemQtyInCart(rp.id);
+                              return (
+                                <div
+                                  key={rp.id}
+                                  className="bg-white border border-neutral-200 rounded-xl p-2.5 flex items-center justify-between gap-2.5"
+                                >
+                                  <div
+                                    className="min-w-0 flex-1 cursor-pointer"
+                                    onClick={() => {
+                                      setSelectedProductModal(rp);
+                                      setModalSize(rp.sizes?.[0] || '');
+                                      setModalColor(rp.colors?.[0] || '');
+                                    }}
+                                  >
+                                    <div className="text-xs font-bold text-neutral-900 truncate">{rp.nameUz}</div>
+                                    <div className="text-[11px] text-neutral-600 font-mono tabular-nums">
+                                      {(rp.discountPrice || rp.price).toLocaleString()} UZS · Qoldiq: {stock} {rp.unit || 'dona'}
+                                    </div>
+                                  </div>
+                                  {stock > 0 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => addToCart(rp)}
+                                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold shrink-0 flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Plus className="w-3.5 h-3.5" />
+                                      <span>{inCartQty > 0 ? `Savatda (${inCartQty})` : 'Savatga'}</span>
+                                    </button>
+                                  ) : (
+                                    <span className="text-[11px] font-bold text-neutral-500 px-2">Tugagan</span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </motion.div>
+                    ))}
+
+                    {isAiThinking && (
+                      <div className="bg-white border border-neutral-200 text-neutral-600 p-3 rounded-2xl text-xs font-medium mr-8 flex items-center gap-2">
+                        <span>Real katalog tekshirilmoqda</span>
+                        <span className="inline-flex gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-bounce" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-bounce [animation-delay:0.15s]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-bounce [animation-delay:0.3s]" />
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSendAiPrompt();
+                  }}
+                  className="pt-2 flex gap-2"
+                >
+                  <input
+                    type="text"
+                    value={aiInput}
+                    onChange={(e) => setAiInput(e.target.value)}
+                    placeholder="Mahsulot yoki narx haqida so'rang..."
+                    disabled={isAiThinking}
+                    className="flex-1 bg-white text-xs text-neutral-900 px-3.5 py-2.5 min-h-[44px] rounded-xl border border-neutral-300 focus:outline-none focus:border-red-600"
+                  />
+                  <motion.button
+                    whileTap={{ scale: 0.94 }}
+                    type="submit"
+                    disabled={isAiThinking || !aiInput.trim()}
+                    className="min-h-[44px] min-w-[44px] bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-xl flex items-center justify-center px-3.5 transition-colors cursor-pointer"
+                    aria-label="Yuborish"
+                  >
+                    <Send className="w-4 h-4" />
+                  </motion.button>
+                </form>
+              </motion.div>
+            )}
+
+            {/* TAB 5: MY ORDERS */}
+            {activeTab === 'orders' && (
+              <motion.div
+                key="tab-orders"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                className="p-4 sm:p-5 max-w-2xl mx-auto space-y-3"
+              >
+                <h2 className="font-extrabold text-base text-neutral-900 border-b border-neutral-200 pb-2">
+                  Buyurtmalar Tarixi
+                </h2>
+
+                {myOrders.length === 0 ? (
+                  <div className="bg-white border border-neutral-200 rounded-2xl text-center py-12 text-neutral-500 text-xs">
+                    Hozircha buyurtmalar yo&apos;q
+                  </div>
+                ) : (
+                  myOrders.map((o, idx) => (
+                    <motion.div
+                      key={o.id}
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.2, delay: Math.min(idx * 0.03, 0.2) }}
+                      className="bg-white p-3.5 rounded-2xl border border-neutral-200 space-y-2.5"
+                    >
+                      <div className="flex justify-between text-xs font-bold text-neutral-900">
+                        <span className="font-mono tabular-nums">Buyurtma #{o.orderNumber}</span>
+                        <span className="text-red-600 font-mono tabular-nums">
+                          {o.finalTotal.toLocaleString()} UZS
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-neutral-600">
+                        <span>Manzil: {o.deliveryAddress?.address || '-'}</span>
+                      </div>
+
+                      <div className="flex gap-2 pt-1">
+                        <button
+                          onClick={() => setSelectedTelegramNakladnoyOrder(o)}
+                          className="flex-1 min-h-[42px] bg-[#111318] hover:bg-neutral-800 text-white text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-red-500" />
+                          <span>Nakladnoy</span>
+                        </button>
+                        <button
+                          onClick={() => handleDownloadNakladnoy(o)}
+                          className="min-h-[42px] min-w-[44px] bg-neutral-100 hover:bg-neutral-200 text-neutral-800 border border-neutral-300 text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center cursor-pointer"
+                          aria-label="Excel yuklab olish"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handleReorder(o)}
+                          className="min-h-[42px] min-w-[44px] bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center cursor-pointer"
+                          aria-label="Qayta buyurtma berish"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </motion.div>
+                  ))
+                )}
+              </motion.div>
+            )}
+
+            {/* TAB 6: CLIENT PROFILE */}
+            {activeTab === 'profile' && (
+              <motion.div
+                key="tab-profile"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                className="p-3.5 sm:p-5 max-w-2xl mx-auto space-y-3"
+              >
+                <div className="bg-white p-3.5 rounded-2xl border border-neutral-200 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-full bg-white p-0.5 ring-2 ring-red-600 shrink-0 overflow-hidden">
+                      <img
+                        src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+                        alt={brandName}
+                        className="w-full h-full object-cover rounded-full"
+                      />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-black text-neutral-900 leading-tight">{customerName}</h2>
+                      <p className="text-xs text-red-600 font-mono font-bold leading-tight tabular-nums mt-0.5">
+                        {customerPhone || 'Telefon kiritilmagan'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => setActiveTab('orders')}
+                    className="min-h-[40px] bg-neutral-900 hover:bg-neutral-800 text-white font-bold text-xs px-3.5 py-2 rounded-xl transition-colors shrink-0 cursor-pointer"
+                  >
+                    Buyurtmalarim
+                  </button>
+                </div>
+
+                <div className="bg-white p-4 rounded-2xl border border-neutral-200 space-y-3 text-xs">
+                  <h3 className="font-bold text-neutral-800 text-xs">Do&apos;kon / Mijoz Ma&apos;lumotlari:</h3>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] text-neutral-500 font-medium block mb-1">Do&apos;kon / Ism:</label>
+                      <input
+                        type="text"
+                        value={customerName}
+                        onChange={(e) => {
+                          setCustomerName(e.target.value);
+                          localStorage.setItem('tg_user_name', e.target.value);
+                        }}
+                        className="w-full bg-neutral-50 border border-neutral-200 rounded-xl p-2.5 font-bold text-neutral-900 text-xs focus:outline-none focus:border-red-600"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] text-neutral-500 font-medium block mb-1">Telefon raqam:</label>
+                      <input
+                        type="text"
+                        value={customerPhone}
+                        onChange={(e) => {
+                          setCustomerPhone(e.target.value);
+                          localStorage.setItem('tg_user_phone', e.target.value);
+                        }}
+                        placeholder="+998 90 ..."
+                        className="w-full bg-neutral-50 border border-neutral-200 rounded-xl p-2.5 font-mono font-bold text-neutral-900 text-xs focus:outline-none focus:border-red-600 tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] text-neutral-500 font-medium block mb-1">
+                      Doimiy yetkazib berish manzili:
+                    </label>
+                    <input
+                      type="text"
+                      value={deliveryAddress}
+                      onChange={(e) => {
+                        setDeliveryAddress(e.target.value);
+                        localStorage.setItem('tg_user_address', e.target.value);
+                      }}
+                      placeholder="Do'kon manzili"
+                      className="w-full bg-neutral-50 border border-neutral-200 rounded-xl p-2.5 text-neutral-900 font-medium text-xs focus:outline-none focus:border-red-600"
+                    />
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      </main>
+
+      {/* 3. FLOATING CART DOCK (Always anchored above the fixed bottom footer) */}
+      <AnimatePresence>
+        {cart.length > 0 && activeTab === 'catalog' && (
+          <motion.div
+            key="floating-cart-bar"
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+            className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-0 right-0 z-30 px-3 pointer-events-none"
+          >
+            <div className="max-w-xl mx-auto pointer-events-auto">
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                onClick={() => setActiveTab('cart')}
+                className="w-full min-h-[48px] bg-red-600 hover:bg-red-700 text-white font-black py-3 px-4 rounded-2xl shadow-xl shadow-red-600/25 flex items-center justify-between transition-colors border border-red-400/30 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="bg-[#111318] text-white px-2.5 py-0.5 rounded-lg text-xs font-mono font-bold tabular-nums">
+                    {cartTotalItemsCount} dona
+                  </span>
+                  <span className="text-xs font-bold">Savatga o&apos;tish</span>
+                </div>
+                <div className="flex items-center gap-1.5 text-xs font-mono font-bold tabular-nums">
+                  <span>{finalCartTotal.toLocaleString()} UZS</span>
+                  <ArrowRight className="w-4 h-4" />
+                </div>
+              </motion.button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* 4. FIXED PINNED BOTTOM NAVIGATION BAR (Never falls down regardless of catalog length) */}
+      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#111318]/95 backdrop-blur-md border-t border-white/10 pb-[env(safe-area-inset-bottom)]">
+        <div className="max-w-xl mx-auto grid grid-cols-5 h-16 px-1.5">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = item.isActiveCheck ? item.isActiveCheck(activeTab) : activeTab === item.id;
+
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                className={`relative min-h-[44px] flex flex-col items-center justify-center text-[10px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive ? 'text-red-500 font-extrabold' : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                {isActive && (
+                  <motion.span
+                    layoutId="activeBottomTabLine"
+                    transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                    className="absolute top-0 inset-x-3 h-[2.5px] bg-red-500 rounded-b-full"
+                  />
+                )}
+
+                <motion.div
+                  animate={{ y: isActive ? -1.5 : 0 }}
+                  transition={{ duration: 0.16 }}
+                  className="relative"
+                >
+                  <Icon className="w-5 h-5 mb-0.5" />
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <motion.span
+                      key={item.badge}
+                      initial={{ scale: 0.6 }}
+                      animate={{ scale: 1 }}
+                      transition={{ type: 'spring', stiffness: 480, damping: 20 }}
+                      className="absolute -top-1.5 -right-2.5 bg-red-600 text-white font-black text-[9px] min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center shadow tabular-nums"
+                    >
+                      {item.badge}
+                    </motion.span>
+                  )}
+                </motion.div>
+                <span className="leading-none mt-0.5">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Product Detail Modal */}
+      <AnimatePresence>
+        {selectedProductModal && (
+          <motion.div
+            key="product-modal-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setSelectedProductModal(null)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <motion.div
+              key="product-modal-sheet"
+              initial={{ opacity: 0, y: 28, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 24, scale: 0.97 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white border border-neutral-200 rounded-t-3xl sm:rounded-3xl p-5 max-w-md w-full space-y-4 shadow-2xl relative"
+            >
+              <button
+                onClick={() => setSelectedProductModal(null)}
+                className="absolute top-4 right-4 min-h-[40px] min-w-[40px] flex items-center justify-center text-neutral-400 hover:text-neutral-900 rounded-full hover:bg-neutral-100 cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X className="w-5 h-5" />
+              </button>
+
+              <div className="flex gap-3.5 items-center pr-8">
+                <div className="w-20 h-20 bg-neutral-50 border border-neutral-200 rounded-2xl p-1.5 shrink-0 flex items-center justify-center">
+                  {!failedImages[selectedProductModal.id] && getAutoProductImage(selectedProductModal) ? (
+                    <img
+                      src={getAutoProductImage(selectedProductModal)}
+                      alt={selectedProductModal.nameUz}
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedImages((prev) => ({ ...prev, [selectedProductModal.id]: true }))
+                      }
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <Package className="w-8 h-8 text-neutral-300" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  {selectedProductModal.brand && (
+                    <span className="text-[11px] text-red-600 font-extrabold uppercase tracking-wide block">
+                      {selectedProductModal.brand}
+                    </span>
+                  )}
+                  <h3 className="font-bold text-neutral-900 text-sm leading-snug mt-0.5">
+                    {selectedProductModal.nameUz}
+                  </h3>
+                  <div className="text-base font-extrabold text-neutral-950 font-mono tabular-nums mt-1">
+                    {(selectedProductModal.discountPrice || selectedProductModal.price).toLocaleString()} UZS
+                  </div>
+                </div>
+              </div>
+
+              {selectedProductModal.sizes && selectedProductModal.sizes.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold text-neutral-700">O&apos;lcham / Hajm:</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedProductModal.sizes.map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setModalSize(sz)}
+                        className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                          modalSize === sz
+                            ? 'bg-red-600 text-white border-red-600'
+                            : 'bg-neutral-50 text-neutral-800 border-neutral-200 hover:border-neutral-300'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedProductModal.colors && selectedProductModal.colors.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold text-neutral-700">Tur / Rang:</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedProductModal.colors.map((cl) => (
+                      <button
+                        key={cl}
+                        type="button"
+                        onClick={() => setModalColor(cl)}
+                        className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                          modalColor === cl
+                            ? 'bg-[#111318] text-white border-[#111318]'
+                            : 'bg-neutral-50 text-neutral-800 border-neutral-200 hover:border-neutral-300'
+                        }`}
+                      >
+                        {cl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedProductModal.description && (
+                <p className="text-xs text-neutral-600 bg-neutral-50 p-3 rounded-xl border border-neutral-200 leading-relaxed">
+                  {selectedProductModal.description}
+                </p>
+              )}
+
+              {!isProductInStock(selectedProductModal, selectedBranch?.id) ? (
+                <div className="bg-red-50 border border-red-200 text-red-700 p-2.5 rounded-xl text-xs font-bold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>Hozirda ushbu mahsulot omborda tugagan.</span>
+                </div>
+              ) : (
+                <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 tabular-nums">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    Omborda bor: {getTotalStock(selectedProductModal, selectedBranch?.id)}{' '}
+                    {selectedProductModal.unit || 'dona'}
+                  </span>
+                </div>
+              )}
+
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                disabled={!isProductInStock(selectedProductModal, selectedBranch?.id)}
+                onClick={() => {
+                  addToCart(selectedProductModal, modalSize, modalColor);
+                  setSelectedProductModal(null);
+                }}
+                className={`w-full min-h-[48px] py-3 rounded-2xl font-extrabold text-xs shadow-md flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                  !isProductInStock(selectedProductModal, selectedBranch?.id)
+                    ? 'bg-neutral-200 text-neutral-400 cursor-not-allowed border border-neutral-300'
+                    : 'bg-red-600 hover:bg-red-700 text-white shadow-red-600/20'
+                }`}
+              >
+                <Plus className="w-4 h-4" />
+                <span>Savatga Qo&apos;shish</span>
+              </motion.button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Nakladnoy Modal */}
+      {selectedTelegramNakladnoyOrder && (
+        <NakladnoyModal
+          order={selectedTelegramNakladnoyOrder}
+          onClose={() => setSelectedTelegramNakladnoyOrder(null)}
+        />
+      )}
+    </div>
+  );
+};
