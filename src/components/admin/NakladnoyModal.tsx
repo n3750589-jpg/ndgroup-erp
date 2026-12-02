@@ -178,6 +178,19 @@ export const NakladnoyModal: React.FC<NakladnoyModalProps> = ({
               <div><span className="text-slate-500">Mijoz Nomi:</span> <strong className="text-blue-900 text-xs">{order.customerName}</strong></div>
               <div><span className="text-slate-500">Telefon:</span> <strong className="font-mono">{order.customerPhone}</strong></div>
               <div><span className="text-slate-500">Yetkazish Manzili:</span> <strong>{order.deliveryAddress?.address || 'Do\'kon manzili'}</strong></div>
+              {Number.isFinite(order.deliveryAddress?.lat) && Number.isFinite(order.deliveryAddress?.lng) && (
+                <div className="no-print">
+                  <span className="text-slate-500">Geolokatsiya (GPS):</span>{' '}
+                  <a
+                    href={`https://maps.google.com/?q=${order.deliveryAddress.lat},${order.deliveryAddress.lng}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono font-bold text-blue-600 hover:underline"
+                  >
+                    {Number(order.deliveryAddress.lat).toFixed(5)}, {Number(order.deliveryAddress.lng).toFixed(5)} (Xaritada ko&apos;rish)
+                  </a>
+                </div>
+              )}
               <div>
                 <span className="text-slate-500">To'lov Turi:</span>{' '}
                 <strong className="text-emerald-700 uppercase bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">

@@ -178,7 +178,7 @@ export const IMPORT_TEMPLATES: TemplateDefinition[] = [
       [
         'Tumanlar yo\'nalishi',
         'TUM',
-        'Tumanlararo dillerlik yo\'nalishi',
+        'Tumanlararo mijozlar yo\'nalishi',
       ],
     ],
   },

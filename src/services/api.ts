@@ -60,6 +60,39 @@ export function detectAIStudioPreview(): boolean {
   }
 }
 
+export function getClientQrToken(): string {
+  try {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const urlToken = params.get('qr')?.trim();
+      if (urlToken && /^[a-f0-9]{16,64}$/i.test(urlToken)) {
+        localStorage.setItem('ndgroup_qr_token', urlToken);
+        return urlToken;
+      }
+      return localStorage.getItem('ndgroup_qr_token') || '';
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+export function getOrCreateClientDeviceId(): string {
+  try {
+    if (typeof window !== 'undefined') {
+      let id = localStorage.getItem('ndgroup_device_id') || '';
+      if (!id) {
+        id = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        localStorage.setItem('ndgroup_device_id', id);
+      }
+      return id;
+    }
+  } catch {
+    // ignore
+  }
+  return 'web_guest';
+}
+
 export function resolveMediaUrl(rawUrl?: string): string {
   if (!rawUrl || !rawUrl.trim()) return '';
   return rawUrl.trim();
@@ -71,8 +104,12 @@ async function apiFetch(url: string, options: RequestInit = {}): Promise<Respons
     headers.set('Authorization', `Bearer ${adminBearerToken}`);
   }
   const initData = getTelegramInitData();
+  const qrToken = getClientQrToken();
   if (initData) {
     headers.set('X-Telegram-Init-Data', initData);
+  } else if (qrToken) {
+    headers.set('X-Client-Qr-Token', qrToken);
+    headers.set('X-Client-Device-Id', getOrCreateClientDeviceId());
   } else if (detectAIStudioPreview()) {
     headers.set('X-AI-Studio-Preview', '1');
   }
@@ -97,8 +134,20 @@ export async function fetchPublicBotInfo(): Promise<{
   botConfigured: boolean;
   botUsername: string | null;
   botFirstName: string | null;
+  hasGuideVideo?: boolean;
 }> {
   const res = await fetch('/api/public/bot-info');
+  return parseJsonOrThrow(res);
+}
+
+export async function fetchClientSavedProfile(): Promise<{
+  phone: string;
+  name: string;
+  lat?: number;
+  lng?: number;
+  hasGuideVideo?: boolean;
+}> {
+  const res = await apiFetch('/api/client/profile');
   return parseJsonOrThrow(res);
 }
 
@@ -312,6 +361,16 @@ export async function fetchTelegramConfig(): Promise<{
   customWebAppUrl?: string;
   webAppUrl?: string;
   adminPanelUrl?: string;
+  clientQrToken?: string;
+  clientQrUrl?: string;
+  telegramBotQrUrl?: string;
+  guideVideo?: {
+    configured: boolean;
+    url: string;
+    fileId: string;
+    fileName: string;
+    hasUploadedFile: boolean;
+  };
   status: string;
   botInfo?: any;
 }> {
@@ -327,6 +386,34 @@ export async function saveTelegramConfig(data: {
   const res = await apiFetch('/api/telegram/config', {
     method: 'POST',
     body: JSON.stringify(data),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function regenerateClientQr(): Promise<any> {
+  const res = await apiFetch('/api/telegram/qr-regenerate', {
+    method: 'POST',
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function saveTelegramGuideVideo(payload: {
+  url?: string;
+  fileId?: string;
+  videoBase64?: string;
+  mimeType?: string;
+  fileName?: string;
+}): Promise<any> {
+  const res = await apiFetch('/api/telegram/guide-video', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function deleteTelegramGuideVideo(): Promise<any> {
+  const res = await apiFetch('/api/telegram/guide-video', {
+    method: 'DELETE',
   });
   return parseJsonOrThrow(res);
 }

@@ -288,7 +288,7 @@ export const POSModule: React.FC = () => {
           <div className="bg-white text-slate-950 font-mono text-xs p-6 rounded-2xl w-80 shadow-2xl space-y-3">
             <div className="text-center space-y-1 border-b border-dashed border-slate-300 pb-3">
               <h3 className="font-extrabold text-sm uppercase">{storeName}</h3>
-              <p className="text-[10px]">Dillerlik Kassa</p>
+              <p className="text-[10px]">Savdo Kassasi</p>
               <p className="text-[10px] font-bold">CHEK #{lastReceipt.receiptNumber}</p>
               <p className="text-[10px] text-slate-500">{new Date(lastReceipt.timestamp).toLocaleString()}</p>
             </div>

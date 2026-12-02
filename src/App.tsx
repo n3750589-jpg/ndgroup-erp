@@ -30,6 +30,7 @@ import {
   adminLogout,
   fetchPublicBotInfo,
   detectAIStudioPreview,
+  getClientQrToken,
 } from './services/api';
 
 function detectIsAdminRoute(): boolean {
@@ -50,9 +51,16 @@ function detectLaunchedInsideTelegram(): boolean {
   return Boolean(tgWebApp?.initData && tgWebApp.initData.length > 0 && tgWebApp?.initDataUnsafe?.user?.id);
 }
 
+function detectGuideParam(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('guide') === '1';
+}
+
 export default function App() {
   const [isAdminRoute] = useState<boolean>(() => detectIsAdminRoute());
   const [isTelegramMiniApp, setIsTelegramMiniApp] = useState<boolean>(() => detectLaunchedInsideTelegram());
+  const [isQrWebClient] = useState<boolean>(() => Boolean(getClientQrToken()));
+  const [initialGuideOpen] = useState<boolean>(() => detectGuideParam());
   const [isAiStudioPreview] = useState<boolean>(() => detectAIStudioPreview());
   const [activeAdminTab, setActiveAdminTab] = useState<string>('salesdoc');
 
@@ -148,7 +156,7 @@ export default function App() {
                 Admin Panelga Kirish
               </h1>
               <p className="text-xs text-neutral-400 leading-relaxed">
-                Dillerlik boshqaruvi va SalesDoctor integratsiyasi uchun administrator login va parolini kiriting.
+                Savdo, ombor boshqaruvi va SalesDoctor integratsiyasi uchun administrator login va parolini kiriting.
               </p>
             </div>
 
@@ -237,8 +245,8 @@ export default function App() {
     );
   }
 
-  // 2. CLIENT MINI APP ROUTE (/) — Allowed inside Telegram Mini App OR AI Studio IDE Preview; blocked in external browsers
-  if (!isTelegramMiniApp && !isAiStudioPreview) {
+  // 2. CLIENT MINI APP / QR WEB APP ROUTE (/) — Allowed inside Telegram Mini App, via special Client QR code, or AI Studio IDE Preview
+  if (!isTelegramMiniApp && !isQrWebClient && !isAiStudioPreview) {
     return (
       <div className="min-h-screen bg-[#0B0D11] flex items-center justify-center p-4 font-sans text-neutral-100">
         <motion.div
@@ -265,10 +273,10 @@ export default function App() {
               {botInfo?.companyName || 'Namdistribution group'} · {botInfo?.badge || 'NDGROUP'}
             </div>
             <h1 className="text-xl font-extrabold text-white">
-              Faqat Telegram Mini App orqali kirish mumkin
+              Mijoz Paneliga Kirish
             </h1>
             <p className="text-xs text-neutral-400 leading-relaxed pt-1">
-              Ushbu dillerlik buyurtma tizimi oddiy veb-brauzerda ochilmaydi. Katalog va buyurtmalardan foydalanish uchun rasmiy Telegram botimiz orqali Mini App&apos;ni ishga tushiring.
+              Ushbu mijozlar buyurtma tizimidan foydalanish uchun rasmiy Telegram botimizni oching yoki korxonaning maxsus QR kodini skanerlang.
             </p>
           </div>
 
@@ -292,10 +300,10 @@ export default function App() {
     );
   }
 
-  // 3. INSIDE TELEGRAM MINI APP (or AI Studio Preview) — Render Client-Only UI
+  // 3. INSIDE TELEGRAM MINI APP / QR WEB APP (or AI Studio Preview) — Render Client-Only UI
   return (
     <div className="h-dvh w-full bg-[#F5F6F8] flex flex-col overflow-hidden font-sans">
-      <TelegramApp />
+      <TelegramApp initialGuideOpen={initialGuideOpen} />
     </div>
   );
 }

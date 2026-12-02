@@ -3,6 +3,7 @@ import { Sliders, MapPin, ShoppingCart, DollarSign, ShieldAlert, CheckCircle2, S
 import { SystemSettings } from '../../types';
 import { fetchSettings, updateSettings, resetDatabaseExceptProducts } from '../../services/api';
 import { IMPORT_TEMPLATES, downloadTemplateById } from '../../utils/templateUtils';
+import { ClientQrPoster } from './ClientQrPoster';
 
 export const SystemSettingsModule: React.FC = () => {
   const [settings, setSettings] = useState<SystemSettings>({
@@ -105,6 +106,9 @@ export const SystemSettingsModule: React.FC = () => {
           {errorNotice}
         </div>
       )}
+
+      {/* Client Web App & Bot QR Code Poster */}
+      <ClientQrPoster theme="light" />
 
       <form onSubmit={handleSave} className="space-y-4">
         {/* Section 0: Company Info & Contact Phone for Telegram Mini App */}

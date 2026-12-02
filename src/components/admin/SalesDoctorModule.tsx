@@ -294,7 +294,7 @@ export const SalesDoctorModule: React.FC = () => {
             <div>
               <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
                 <Tag className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Diller Mijoz Narx Turi (PriceType):</span>
+                <span>Mijoz Narx Turi (PriceType):</span>
               </label>
               <select
                 value={priceTypeId}

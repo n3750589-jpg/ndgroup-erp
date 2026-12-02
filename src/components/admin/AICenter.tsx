@@ -15,8 +15,12 @@ import {
   HelpCircle,
   Trash2,
   UserPlus,
+  Film,
+  Upload,
+  Link2,
 } from 'lucide-react';
 import { TelegramAdminEntry } from '../../types';
+import { ClientQrPoster } from './ClientQrPoster';
 import {
   fetchSalesForecast,
   generateMarketingCampaign,
@@ -25,6 +29,8 @@ import {
   resetTelegramConfig,
   sendTelegramTestNotification,
   askAdminAi,
+  saveTelegramGuideVideo,
+  deleteTelegramGuideVideo,
 } from '../../services/api';
 
 export const AICenter: React.FC = () => {
@@ -43,9 +49,12 @@ export const AICenter: React.FC = () => {
   const [telegramTestStatus, setTelegramTestStatus] = useState<string | null>(null);
   const [showInstructions, setShowInstructions] = useState(false);
   const [campaignNotice, setCampaignNotice] = useState<string | null>(null);
+  const [guideVideoUrlInput, setGuideVideoUrlInput] = useState('');
+  const [guideVideoFileIdInput, setGuideVideoFileIdInput] = useState('');
+  const [savingGuideVideo, setSavingGuideVideo] = useState(false);
 
   // Marketing Generator State
-  const [topic, setTopic] = useState('Yangi partiya va diller chegirmalari');
+  const [topic, setTopic] = useState('Yangi partiya va mijozlar uchun chegirmalar');
 
   // Admin AI Chatbot Assistant State
   const [aiPrompt, setAiPrompt] = useState('');
@@ -125,6 +134,8 @@ export const AICenter: React.FC = () => {
       setBotTokenInput('');
       setAdminsList(Array.isArray(config.admins) ? config.admins : []);
       if (config.customWebAppUrl) setCustomWebAppUrlInput(config.customWebAppUrl);
+      if (config.guideVideo?.url) setGuideVideoUrlInput(config.guideVideo.url);
+      if (config.guideVideo?.fileId) setGuideVideoFileIdInput(config.guideVideo.fileId);
     } catch (e) {
       console.error(e);
     }
@@ -225,6 +236,70 @@ export const AICenter: React.FC = () => {
       setTelegramTestStatus(`❌ Xatolik: ${e?.message || 'Yuborilmadi.'}`);
     } finally {
       setTestingTelegram(false);
+    }
+  };
+
+  const handleUploadGuideVideoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      setTelegramTestStatus("⚠️ Video fayl 15 MB dan katta. Katta videoni Telegram botga yuborib izohiga /setvideo yozing yoki URL qo'ying.");
+      return;
+    }
+    setSavingGuideVideo(true);
+    setTelegramTestStatus(null);
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const res = await saveTelegramGuideVideo({
+          videoBase64: String(reader.result || ''),
+          mimeType: file.type || 'video/mp4',
+          fileName: file.name,
+        });
+        setTelegramConfig(res);
+        setTelegramTestStatus(`✅ Yo'riqnoma video fayli yuklandi: ${file.name}`);
+      } catch (err: any) {
+        setTelegramTestStatus(`❌ Video yuklashda xatolik: ${err?.message || ''}`);
+      } finally {
+        setSavingGuideVideo(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveGuideVideoLink = async () => {
+    if (!guideVideoUrlInput.trim() && !guideVideoFileIdInput.trim()) {
+      setTelegramTestStatus("⚠️ Video havola (URL) yoki Telegram File ID kiriting.");
+      return;
+    }
+    setSavingGuideVideo(true);
+    setTelegramTestStatus(null);
+    try {
+      const res = await saveTelegramGuideVideo({
+        url: guideVideoUrlInput.trim() || undefined,
+        fileId: guideVideoFileIdInput.trim() || undefined,
+      });
+      setTelegramConfig(res);
+      setTelegramTestStatus("✅ Bot yo'riqnoma videosi saqlandi!");
+    } catch (err: any) {
+      setTelegramTestStatus(`❌ Xatolik: ${err?.message || ''}`);
+    } finally {
+      setSavingGuideVideo(false);
+    }
+  };
+
+  const handleDeleteGuideVideo = async () => {
+    setSavingGuideVideo(true);
+    try {
+      const res = await deleteTelegramGuideVideo();
+      setTelegramConfig(res);
+      setGuideVideoUrlInput('');
+      setGuideVideoFileIdInput('');
+      setTelegramTestStatus("✅ Maxsus yo'riqnoma video o'chirildi (standart qo'llanma ishlaydi).");
+    } catch (err: any) {
+      setTelegramTestStatus(`❌ O'chirishda xatolik: ${err?.message || ''}`);
+    } finally {
+      setSavingGuideVideo(false);
     }
   };
 
@@ -603,7 +678,97 @@ export const AICenter: React.FC = () => {
             Havolani Nusxalash
           </button>
         </div>
+
+        {/* Bot Tutorial Video Manager */}
+        <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center">
+                <Film className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-xs font-extrabold text-white">Botdan Foydalanish Yo&apos;riqnoma Videosi</h4>
+                <p className="text-[11px] text-slate-400">
+                  Mijoz botga <code>/start</code> bosganda avtomatik yuboriladi. (Shuningdek, admin botga video tashlab <code>/setvideo</code> yozsa ham saqlanadi)
+                </p>
+              </div>
+            </div>
+
+            {telegramConfig?.guideVideo?.configured && (
+              <span className="text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2.5 py-1 rounded-full">
+                ✅ Video ulangan ({telegramConfig.guideVideo.fileName || 'Tayyor'})
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">1. Video Fayl Yuklash (.MP4, max 15MB):</label>
+              <label className="w-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-300 font-bold text-xs px-3 py-2.5 rounded-xl flex items-center justify-center gap-2 cursor-pointer">
+                <Upload className="w-4 h-4" />
+                <span>{savingGuideVideo ? 'Yuklanmoqda...' : 'Kompyuter / Telefondan Tanlash'}</span>
+                <input
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime"
+                  onChange={handleUploadGuideVideoFile}
+                  disabled={savingGuideVideo}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">2. Yoki Video Havola (HTTPS .mp4 URL):</label>
+              <input
+                type="url"
+                placeholder="https://.../qollanma.mp4"
+                value={guideVideoUrlInput}
+                onChange={(e) => setGuideVideoUrlInput(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 text-slate-100 font-mono text-xs p-2.5 rounded-xl focus:outline-none focus:border-sky-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">3. Yoki Telegram File ID:</label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="BAACAgIAAxk..."
+                  value={guideVideoFileIdInput}
+                  onChange={(e) => setGuideVideoFileIdInput(e.target.value)}
+                  className="flex-1 bg-slate-900 border border-slate-700 text-slate-100 font-mono text-xs p-2.5 rounded-xl focus:outline-none focus:border-sky-500 min-w-0"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveGuideVideoLink}
+                  disabled={savingGuideVideo}
+                  className="bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold px-3 py-2 rounded-xl text-xs flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Saqlash</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {telegramConfig?.guideVideo?.configured && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleDeleteGuideVideo}
+                disabled={savingGuideVideo}
+                className="text-[11px] font-bold text-rose-400 hover:text-rose-300 flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Yuklangan Videoni O&apos;chirish</span>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* Special Client QR Code Poster Section */}
+      <ClientQrPoster theme="dark" />
 
 
       {/* Grid: Forecast & AI Marketing */}

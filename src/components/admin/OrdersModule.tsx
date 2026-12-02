@@ -605,6 +605,18 @@ export const OrdersModule: React.FC = () => {
                       <td className="p-1 border-r border-slate-200">
                         <div className="font-mono text-slate-800">{ord.customerPhone}</div>
                         <div className="text-[10px] text-slate-500 line-clamp-1">{ord.deliveryAddress?.address || '-'}</div>
+                        {Number.isFinite(ord.deliveryAddress?.lat) && Number.isFinite(ord.deliveryAddress?.lng) && (
+                          <a
+                            href={`https://maps.google.com/?q=${ord.deliveryAddress.lat},${ord.deliveryAddress.lng}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-0.5 text-[9.5px] font-bold text-blue-600 hover:underline mt-0.5"
+                          >
+                            <MapPin className="w-2.5 h-2.5" />
+                            <span>GPS Xarita</span>
+                          </a>
+                        )}
                       </td>
 
                       <td className="p-1 border-r border-slate-200 text-slate-700 whitespace-nowrap">
@@ -735,9 +747,22 @@ export const OrdersModule: React.FC = () => {
                       <span className="text-blue-700">#{o.orderNumber} — {o.customerName}</span>
                       <span className="text-slate-900">{o.finalTotal.toLocaleString()} UZS</span>
                     </div>
-                    <div className="text-[11px] text-slate-600 flex items-center gap-1">
-                      <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                      <span>{o.deliveryAddress?.address || 'Manzil ko‘rsatilmagan'}</span>
+                    <div className="text-[11px] text-slate-600 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1">
+                        <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                        <span>{o.deliveryAddress?.address || 'Manzil ko‘rsatilmagan'}</span>
+                      </span>
+                      {Number.isFinite(o.deliveryAddress?.lat) && Number.isFinite(o.deliveryAddress?.lng) && (
+                        <a
+                          href={`https://maps.google.com/?q=${o.deliveryAddress.lat},${o.deliveryAddress.lng}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="text-[10px] font-bold text-blue-600 hover:underline shrink-0"
+                        >
+                          Google Maps →
+                        </a>
+                      )}
                     </div>
                   </div>
                 ))
@@ -873,7 +898,7 @@ export const OrdersModule: React.FC = () => {
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
                 <Plus className="w-4 h-4 text-green-600" />
-                <span>Yangi Dillerlik Buyurtmasi Kiritish</span>
+                <span>Yangi Mijoz Buyurtmasi Kiritish</span>
               </h3>
               <button onClick={() => setIsAddOrderModalOpen(false)} className="text-slate-400 hover:text-slate-800">
                 <X className="w-5 h-5" />

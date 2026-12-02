@@ -42,7 +42,7 @@ import {
 
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // --- SECURITY HELPERS: PASSWORD HASHING & ADMIN SESSIONS --- //
 function hashPassword(password: string): string {
@@ -116,6 +116,8 @@ let systemSettings: SystemSettings = {
 const DATA_DIR = path.join(process.cwd(), '.data');
 const CATALOG_CACHE_PATH = path.join(DATA_DIR, 'catalog-cache.json');
 const SD_PHOTOS_DIR = path.join(DATA_DIR, 'sd-photos');
+const GUIDE_VIDEO_PATH = path.join(DATA_DIR, 'bot-guide-video.bin');
+const TURSO_GUIDE_VIDEO_KEY = 'bot_guide_video';
 
 function ensureSdPhotosDir() {
   if (!fs.existsSync(SD_PHOTOS_DIR)) {
@@ -391,8 +393,15 @@ function buildStateSnapshotEntries(): Array<[string, any]> {
       {
         admins: telegramAdmins,
         customWebAppUrl: CUSTOM_WEB_APP_URL,
+        clientQrToken: CLIENT_QR_TOKEN,
+        guideVideoUrl: GUIDE_VIDEO_URL,
+        guideVideoFileId: GUIDE_VIDEO_FILE_ID,
+        guideVideoMimeType: GUIDE_VIDEO_MIME_TYPE,
+        guideVideoFileName: GUIDE_VIDEO_FILE_NAME,
+        hasUploadedGuideVideo: HAS_UPLOADED_GUIDE_VIDEO,
       },
     ],
+    ['telegramUserProfiles', Array.from(telegramUserProfiles.entries()).slice(-1500)],
   ];
 }
 
@@ -513,6 +522,31 @@ function applySavedSnapshot(parsed: Record<string, any>) {
     if (typeof parsed.telegramMeta.customWebAppUrl === 'string' && !process.env.APP_URL && !CUSTOM_WEB_APP_URL) {
       CUSTOM_WEB_APP_URL = parsed.telegramMeta.customWebAppUrl;
     }
+    if (typeof parsed.telegramMeta.clientQrToken === 'string' && /^[a-f0-9]{16,64}$/i.test(parsed.telegramMeta.clientQrToken)) {
+      CLIENT_QR_TOKEN = parsed.telegramMeta.clientQrToken;
+    }
+    if (typeof parsed.telegramMeta.guideVideoUrl === 'string') {
+      GUIDE_VIDEO_URL = parsed.telegramMeta.guideVideoUrl;
+    }
+    if (typeof parsed.telegramMeta.guideVideoFileId === 'string') {
+      GUIDE_VIDEO_FILE_ID = parsed.telegramMeta.guideVideoFileId;
+    }
+    if (typeof parsed.telegramMeta.guideVideoMimeType === 'string' && parsed.telegramMeta.guideVideoMimeType) {
+      GUIDE_VIDEO_MIME_TYPE = parsed.telegramMeta.guideVideoMimeType;
+    }
+    if (typeof parsed.telegramMeta.guideVideoFileName === 'string') {
+      GUIDE_VIDEO_FILE_NAME = parsed.telegramMeta.guideVideoFileName;
+    }
+    if (typeof parsed.telegramMeta.hasUploadedGuideVideo === 'boolean') {
+      HAS_UPLOADED_GUIDE_VIDEO = parsed.telegramMeta.hasUploadedGuideVideo;
+    }
+  }
+  if (Array.isArray(parsed.telegramUserProfiles)) {
+    parsed.telegramUserProfiles.forEach((entry: any) => {
+      if (Array.isArray(entry) && entry[0] && entry[1] && typeof entry[1] === 'object') {
+        telegramUserProfiles.set(String(entry[0]), entry[1]);
+      }
+    });
   }
 }
 
@@ -609,7 +643,14 @@ function saveCatalogCache() {
       telegramMeta: {
         admins: telegramAdmins,
         customWebAppUrl: CUSTOM_WEB_APP_URL,
+        clientQrToken: CLIENT_QR_TOKEN,
+        guideVideoUrl: GUIDE_VIDEO_URL,
+        guideVideoFileId: GUIDE_VIDEO_FILE_ID,
+        guideVideoMimeType: GUIDE_VIDEO_MIME_TYPE,
+        guideVideoFileName: GUIDE_VIDEO_FILE_NAME,
+        hasUploadedGuideVideo: HAS_UPLOADED_GUIDE_VIDEO,
       },
+      telegramUserProfiles: Array.from(telegramUserProfiles.entries()).slice(-1500),
     };
     fs.writeFileSync(CATALOG_CACHE_PATH, JSON.stringify(payload), 'utf8');
   } catch (err) {
@@ -664,6 +705,17 @@ function parseInitialAdmins(raw?: string): TelegramAdminEntry[] {
 let TELEGRAM_BOT_TOKEN = process.env.NDGROUP_TELEGRAM_BOT_TOKEN || '';
 let telegramAdmins: TelegramAdminEntry[] = parseInitialAdmins(process.env.NDGROUP_TELEGRAM_ADMIN_IDS);
 let CUSTOM_WEB_APP_URL = process.env.APP_URL || '';
+let CLIENT_QR_TOKEN = crypto.randomBytes(12).toString('hex');
+let GUIDE_VIDEO_URL = '';
+let GUIDE_VIDEO_FILE_ID = '';
+let GUIDE_VIDEO_MIME_TYPE = 'video/mp4';
+let GUIDE_VIDEO_FILE_NAME = '';
+let HAS_UPLOADED_GUIDE_VIDEO = false;
+const telegramUserProfiles = new Map<
+  string,
+  { phone?: string; name?: string; lat?: number; lng?: number; updatedAt: string }
+>();
+const pendingAdminVideoSelections = new Map<string, { fileId: string; mimeType: string; fileName: string }>();
 let cachedBotInfo: { id?: number; username?: string; first_name?: string } | null = null;
 let lastTelegramUpdateId = 0;
 let pollingGeneration = 0;
@@ -749,6 +801,13 @@ function requireAdminAuth(req: express.Request, res: express.Response, next: exp
   next();
 }
 
+function isValidClientQrToken(candidate: string): boolean {
+  if (!candidate || !CLIENT_QR_TOKEN) return false;
+  const a = Buffer.from(candidate.trim(), 'utf8');
+  const b = Buffer.from(CLIENT_QR_TOKEN, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 function requireTelegramOrAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
   const session = getActiveAdminSession(req);
   if (session) {
@@ -757,34 +816,43 @@ function requireTelegramOrAdmin(req: express.Request, res: express.Response, nex
   }
   const rawInitData = req.get('x-telegram-init-data') || (typeof req.query.initData === 'string' ? req.query.initData : '');
   const verified = verifyTelegramInitData(rawInitData);
-  if (!verified.valid) {
-    const host = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
-    const isDevHost =
-      Boolean(host) &&
-      !host.startsWith('ais-pre-') &&
-      (host.startsWith('ais-dev-') || host.startsWith('localhost') || host.startsWith('127.0.0.1'));
-    const hasPreviewSignal =
-      req.get('x-ai-studio-preview') === '1' ||
-      req.get('x-aistudio-preview') === '1' ||
-      req.query.preview === '1';
-    const referer = (req.get('referer') || '').toLowerCase();
-    const secFetchSite = (req.get('sec-fetch-site') || '').toLowerCase();
-    const hasOriginMatch =
-      secFetchSite === 'same-origin' ||
-      referer.includes('ais-dev-') ||
-      referer.includes('localhost') ||
-      referer.includes('127.0.0.1');
-    if (isDevHost && hasPreviewSignal && hasOriginMatch) {
-      (req as any).isAiStudioPreview = true;
-      return next();
-    }
-    return res.status(403).json({
-      error: verified.reason || 'TELEGRAM_ONLY',
-      message: 'Ushbu diler ilovasi faqat Telegram Mini App ichida ishlaydi.',
-    });
+  if (verified.valid) {
+    (req as any).telegramUser = verified.user;
+    return next();
   }
-  (req as any).telegramUser = verified.user;
-  next();
+
+  const qrTokenHeader = req.get('x-client-qr-token') || (typeof req.query.qr === 'string' ? req.query.qr : '');
+  if (isValidClientQrToken(qrTokenHeader)) {
+    const rawDeviceId = String(req.get('x-client-device-id') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    (req as any).isQrWebClient = true;
+    (req as any).qrWebClientId = rawDeviceId || 'qr_guest';
+    return next();
+  }
+
+  const host = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
+  const isDevHost =
+    Boolean(host) &&
+    !host.startsWith('ais-pre-') &&
+    (host.startsWith('ais-dev-') || host.startsWith('localhost') || host.startsWith('127.0.0.1'));
+  const hasPreviewSignal =
+    req.get('x-ai-studio-preview') === '1' ||
+    req.get('x-aistudio-preview') === '1' ||
+    req.query.preview === '1';
+  const referer = (req.get('referer') || '').toLowerCase();
+  const secFetchSite = (req.get('sec-fetch-site') || '').toLowerCase();
+  const hasOriginMatch =
+    secFetchSite === 'same-origin' ||
+    referer.includes('ais-dev-') ||
+    referer.includes('localhost') ||
+    referer.includes('127.0.0.1');
+  if (isDevHost && hasPreviewSignal && hasOriginMatch) {
+    (req as any).isAiStudioPreview = true;
+    return next();
+  }
+  return res.status(403).json({
+    error: verified.reason || 'TELEGRAM_ONLY',
+    message: 'Ushbu mijoz ilovasi Telegram Mini App yoki maxsus QR kod orqali ishlaydi.',
+  });
 }
 
 // --- PUBLIC ORIGIN HELPERS --- //
@@ -823,6 +891,17 @@ function getAdminPanelUrl(): string {
     return `${parsed.origin}/admin`;
   } catch {
     return '/admin';
+  }
+}
+
+function getClientQrWebAppUrl(fallbackOrigin = ''): string {
+  const baseUrl = getPublicBaseOrigin() || fallbackOrigin;
+  if (!baseUrl) return `/?qr=${CLIENT_QR_TOKEN}`;
+  try {
+    const parsed = new URL(baseUrl);
+    return `${parsed.origin}/?qr=${CLIENT_QR_TOKEN}`;
+  } catch {
+    return `/?qr=${CLIENT_QR_TOKEN}`;
   }
 }
 
@@ -1911,24 +1990,225 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
 }
 
 // --- TELEGRAM BOT API HELPERS --- //
-async function sendTelegramMessage(chatId: string | number, text: string, replyMarkup?: any) {
+async function sendTelegramMessage(
+  chatId: string | number,
+  text: string,
+  replyMarkup?: any,
+  replyToMessageId?: number
+) {
   if (!TELEGRAM_BOT_TOKEN || !chatId) return null;
   try {
+    const body: any = {
+      chat_id: chatId,
+      text,
+      parse_mode: 'HTML',
+    };
+    if (replyMarkup) body.reply_markup = replyMarkup;
+    if (replyToMessageId) body.reply_to_message_id = replyToMessageId;
     const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-        parse_mode: 'HTML',
-        reply_markup: replyMarkup,
-      }),
+      body: JSON.stringify(body),
     });
     return await res.json();
   } catch (err) {
     console.error('Telegram sendMessage Error:', err);
     return null;
   }
+}
+
+async function sendTelegramLocation(
+  chatId: string | number,
+  latitude: number,
+  longitude: number,
+  replyToMessageId?: number
+) {
+  if (!TELEGRAM_BOT_TOKEN || !chatId) return null;
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  try {
+    const body: any = {
+      chat_id: chatId,
+      latitude,
+      longitude,
+    };
+    if (replyToMessageId) body.reply_to_message_id = replyToMessageId;
+    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendLocation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return await res.json();
+  } catch (err) {
+    console.error('Telegram sendLocation Error:', err);
+    return null;
+  }
+}
+
+async function readGuideVideoBuffer(): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  try {
+    if (fs.existsSync(GUIDE_VIDEO_PATH)) {
+      const buf = fs.readFileSync(GUIDE_VIDEO_PATH);
+      if (buf.length > 0) {
+        return { buffer: buf, mimeType: GUIDE_VIDEO_MIME_TYPE || 'video/mp4' };
+      }
+    }
+  } catch {
+    // ignore disk read failure
+  }
+  if (isTursoConfigured()) {
+    try {
+      await ensureTursoSchema();
+      const res = await tursoPipeline([
+        {
+          sql: 'SELECT mime_type, data_base64 FROM sd_photos WHERE image_id = ? LIMIT 1',
+          args: [{ type: 'text', value: TURSO_GUIDE_VIDEO_KEY }],
+        },
+      ]);
+      const row = res[0]?.rows?.[0];
+      if (row && row[1]) {
+        const buf = Buffer.from(row[1], 'base64');
+        const mimeType = row[0] || GUIDE_VIDEO_MIME_TYPE || 'video/mp4';
+        try {
+          if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+          fs.writeFileSync(GUIDE_VIDEO_PATH, buf);
+        } catch {
+          // ignore
+        }
+        HAS_UPLOADED_GUIDE_VIDEO = true;
+        GUIDE_VIDEO_MIME_TYPE = mimeType;
+        return { buffer: buf, mimeType };
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function hasConfiguredGuideVideo(): boolean {
+  return Boolean(GUIDE_VIDEO_FILE_ID || GUIDE_VIDEO_URL || HAS_UPLOADED_GUIDE_VIDEO || fs.existsSync(GUIDE_VIDEO_PATH));
+}
+
+async function sendTelegramGuideVideo(chatId: string | number, appUrl?: string): Promise<boolean> {
+  if (!TELEGRAM_BOT_TOKEN || !chatId) return false;
+  const caption =
+    `🎬 <b>Botdan foydalanish yo'riqnomasi</b>\n\n` +
+    `1️⃣ Mahsulotni tanlab savatga qo'shing\n` +
+    `2️⃣ Telefon raqamingiz va joylashuvingizni yuboring\n` +
+    `3️⃣ Buyurtmani tasdiqlang — operator darhol qabul qiladi!`;
+
+  const replyMarkup =
+    appUrl && appUrl.startsWith('http')
+      ? { inline_keyboard: [[{ text: '🛒 Mijoz Katalogini Ochish', web_app: { url: appUrl } }]] }
+      : undefined;
+
+  // Strategy 1: Cached Telegram file_id or HTTPS URL
+  const directVideoRef = GUIDE_VIDEO_FILE_ID || GUIDE_VIDEO_URL;
+  if (directVideoRef) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendVideo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          video: directVideoRef,
+          caption,
+          parse_mode: 'HTML',
+          supports_streaming: true,
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        }),
+      });
+      const json: any = await res.json();
+      if (json?.ok) {
+        if (json?.result?.video?.file_id && !GUIDE_VIDEO_FILE_ID) {
+          GUIDE_VIDEO_FILE_ID = String(json.result.video.file_id);
+          saveCatalogCache();
+        }
+        return true;
+      }
+    } catch (err) {
+      console.error('Telegram sendVideo URL/file_id error:', err);
+    }
+  }
+
+  // Strategy 2: Uploaded binary video file from disk / Turso
+  const videoData = await readGuideVideoBuffer();
+  if (videoData && videoData.buffer.length > 0) {
+    try {
+      const form = new FormData();
+      form.append('chat_id', String(chatId));
+      form.append('caption', caption);
+      form.append('parse_mode', 'HTML');
+      form.append('supports_streaming', 'true');
+      if (replyMarkup) {
+        form.append('reply_markup', JSON.stringify(replyMarkup));
+      }
+      const blob = new Blob([new Uint8Array(videoData.buffer)], { type: videoData.mimeType || 'video/mp4' });
+      form.append('video', blob, GUIDE_VIDEO_FILE_NAME || 'ndgroup_qollanma.mp4');
+      const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendVideo`, {
+        method: 'POST',
+        body: form,
+      });
+      const json: any = await res.json();
+      if (json?.ok) {
+        if (json?.result?.video?.file_id) {
+          GUIDE_VIDEO_FILE_ID = String(json.result.video.file_id);
+          saveCatalogCache();
+        }
+        return true;
+      }
+    } catch (err) {
+      console.error('Telegram sendVideo upload error:', err);
+    }
+  }
+
+  return false;
+}
+
+function parseCoordinatesFromText(raw?: string): { lat: number; lng: number } | null {
+  if (!raw) return null;
+  const match = raw.match(/(-?\d{1,2}\.\d{3,8})\s*,\s*(-?\d{1,3}\.\d{3,8})/);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return { lat, lng };
+}
+
+function resolveOrderCoordinates(order: Order): { lat: number; lng: number } | null {
+  const rawLat = Number(order.deliveryAddress?.lat);
+  const rawLng = Number(order.deliveryAddress?.lng);
+  if (
+    order.deliveryAddress?.lat !== undefined &&
+    order.deliveryAddress?.lng !== undefined &&
+    Number.isFinite(rawLat) &&
+    Number.isFinite(rawLng) &&
+    Math.abs(rawLat) <= 90 &&
+    Math.abs(rawLng) <= 180 &&
+    (rawLat !== 0 || rawLng !== 0)
+  ) {
+    return { lat: rawLat, lng: rawLng };
+  }
+
+  const parsedText = parseCoordinatesFromText(order.deliveryAddress?.address) || parseCoordinatesFromText(order.deliveryAddress?.notes);
+  if (parsedText) return parsedText;
+
+  if (order.customerTelegramId) {
+    const tgProf = telegramUserProfiles.get(String(order.customerTelegramId));
+    if (tgProf && Number.isFinite(tgProf.lat) && Number.isFinite(tgProf.lng)) {
+      return { lat: Number(tgProf.lat), lng: Number(tgProf.lng) };
+    }
+  }
+
+  const matchedClient = clients.find(
+    (c) =>
+      (order.clientId && c.id === order.clientId) ||
+      (order.customerPhone && c.phone && order.customerPhone.replace(/\D/g, '').slice(-9) === c.phone.replace(/\D/g, '').slice(-9))
+  );
+  if (matchedClient && Number.isFinite(matchedClient.lat) && Number.isFinite(matchedClient.lng)) {
+    return { lat: Number(matchedClient.lat), lng: Number(matchedClient.lng) };
+  }
+  return null;
 }
 
 async function notifyAdminNewOrder(order: Order) {
@@ -1940,13 +2220,20 @@ async function notifyAdminNewOrder(order: Order) {
     .join('\n');
 
   const adminUrl = getAdminPanelUrl();
+  const coords = resolveOrderCoordinates(order);
+  const locationLine = coords
+    ? `\n🛰 <b>Geolokatsiya:</b> <code>${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}</code>\n` +
+      `🗺 <a href="https://maps.google.com/?q=${coords.lat},${coords.lng}">Google Maps</a> · ` +
+      `<a href="https://yandex.uz/maps/?pt=${coords.lng},${coords.lat}&z=16&l=map">Yandex Maps</a>`
+    : `\n⚠️ <b>Geolokatsiya:</b> Mijoz tomonidan yuborilmagan`;
 
   const message =
-    `🚨 <b>YANGI DILLER BUYURTMASI!</b>\n\n` +
+    `🚨 <b>YANGI MIJOZ BUYURTMASI!</b>\n\n` +
     `🆔 <b>Buyurtma #:</b> ${order.orderNumber}\n` +
     `🏪 <b>Mijoz / Do'kon:</b> ${order.customerName} (${order.customerPhone || 'Tel kiritilmagan'})\n` +
-    `📍 <b>Manzil:</b> ${order.deliveryAddress?.address || '-'}\n` +
-    `💳 <b>To'lov:</b> ${order.paymentMethod.toUpperCase()}\n\n` +
+    `📍 <b>Manzil:</b> ${order.deliveryAddress?.address || '-'}` +
+    locationLine +
+    `\n💳 <b>To'lov:</b> ${order.paymentMethod.toUpperCase()}\n\n` +
     `🛒 <b>Mahsulotlar:</b>\n${itemsText}\n\n` +
     `💵 <b>Jami Summa:</b> ${order.finalTotal.toLocaleString()} UZS\n` +
     `⏱ <b>Vaqt:</b> ${new Date(order.createdAt).toLocaleTimeString('uz-UZ')}`;
@@ -1957,12 +2244,20 @@ async function notifyAdminNewOrder(order: Order) {
       { text: '🚚 Yetkazishga berish', callback_data: `courier_${order.id}` },
     ],
   ];
+  if (coords) {
+    inline_keyboard.push([
+      { text: '📍 Xaritada ochish (Google Maps)', url: `https://maps.google.com/?q=${coords.lat},${coords.lng}` },
+    ]);
+  }
   if (adminUrl.startsWith('http')) {
     inline_keyboard.push([{ text: '🏢 Admin Panelni Ochish', url: adminUrl }]);
   }
 
   for (const admin of activeAdmins) {
-    await sendTelegramMessage(admin.chatId, message, { inline_keyboard });
+    const sent: any = await sendTelegramMessage(admin.chatId, message, { inline_keyboard });
+    if (coords) {
+      await sendTelegramLocation(admin.chatId, coords.lat, coords.lng, sent?.result?.message_id);
+    }
   }
 }
 
@@ -2027,18 +2322,48 @@ app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     time: new Date().toISOString(),
-    system: 'Namdistribution group (NDGROUP) Dealer ERP',
+    system: 'Namdistribution group (NDGROUP) ERP',
   });
 });
 
 app.get('/api/public/bot-info', (_req, res) => {
   res.json({
-    companyName: 'Namdistribution group',
+    companyName: systemSettings.companyName || 'Namdistribution group',
     badge: 'NDGROUP',
     botConfigured: Boolean(TELEGRAM_BOT_TOKEN),
     botUsername: cachedBotInfo?.username || null,
     botFirstName: cachedBotInfo?.first_name || null,
+    hasGuideVideo: hasConfiguredGuideVideo(),
   });
+});
+
+app.get('/api/public/guide-video', async (req, res) => {
+  if (GUIDE_VIDEO_URL && GUIDE_VIDEO_URL.startsWith('http')) {
+    return res.redirect(302, GUIDE_VIDEO_URL);
+  }
+  const videoData = await readGuideVideoBuffer();
+  if (!videoData || videoData.buffer.length === 0) {
+    return res.status(404).json({ error: 'NO_GUIDE_VIDEO', message: "Yo'riqnoma video hali yuklanmagan." });
+  }
+  const total = videoData.buffer.length;
+  const range = req.headers.range;
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', videoData.mimeType || 'video/mp4');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+
+  if (range) {
+    const match = range.match(/bytes=(\d*)-(\d*)/);
+    const start = match && match[1] ? Math.min(Number(match[1]), total - 1) : 0;
+    const end = match && match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
+    const chunk = videoData.buffer.subarray(start, end + 1);
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+    res.setHeader('Content-Length', chunk.length);
+    return res.send(chunk);
+  }
+
+  res.setHeader('Content-Length', total);
+  return res.send(videoData.buffer);
 });
 
 app.post('/api/admin/login', (req, res) => {
@@ -2154,13 +2479,32 @@ app.get('/api/partner-brands', requireTelegramOrAdmin, (_req, res) => {
   res.json(partnerBrands);
 });
 
+app.get('/api/client/profile', requireTelegramOrAdmin, (req, res) => {
+  const tgUser = (req as any).telegramUser;
+  const tgId = tgUser?.id ? String(tgUser.id) : '';
+  const prof = tgId ? telegramUserProfiles.get(tgId) : undefined;
+  res.json({
+    phone: prof?.phone || '',
+    name: prof?.name || '',
+    lat: prof?.lat,
+    lng: prof?.lng,
+    hasGuideVideo: hasConfiguredGuideVideo(),
+  });
+});
+
 app.get('/api/orders', requireTelegramOrAdmin, (req, res) => {
   const session = (req as any).adminSession as AdminSession | undefined;
   if (session) {
     return res.json(orders);
   }
   const tgUser = (req as any).telegramUser;
-  const tgId = tgUser?.id ? String(tgUser.id) : (req as any).isAiStudioPreview ? 'aistudio_preview' : '';
+  const tgId = tgUser?.id
+    ? String(tgUser.id)
+    : (req as any).isQrWebClient
+    ? `qr_${(req as any).qrWebClientId}`
+    : (req as any).isAiStudioPreview
+    ? 'aistudio_preview'
+    : '';
   if (!tgId) return res.json([]);
   res.json(orders.filter((o) => o.customerTelegramId === tgId));
 });
@@ -2205,9 +2549,38 @@ app.post('/api/orders', requireTelegramOrAdmin, async (req, res) => {
   const orderNum = `ND-${Date.now().toString().slice(-6)}`;
   const customerTelegramId = tgUser?.id
     ? String(tgUser.id)
+    : (req as any).isQrWebClient
+    ? `qr_${(req as any).qrWebClientId}`
     : (req as any).isAiStudioPreview
     ? 'aistudio_preview'
     : o.customerTelegramId;
+
+  const tgSavedProfile = customerTelegramId ? telegramUserProfiles.get(String(customerTelegramId)) : undefined;
+  const rawLat = o.deliveryAddress?.lat;
+  const rawLng = o.deliveryAddress?.lng;
+  let resolvedLat =
+    rawLat !== undefined && rawLat !== null && rawLat !== '' && Number.isFinite(Number(rawLat))
+      ? Number(rawLat)
+      : undefined;
+  let resolvedLng =
+    rawLng !== undefined && rawLng !== null && rawLng !== '' && Number.isFinite(Number(rawLng))
+      ? Number(rawLng)
+      : undefined;
+
+  if (resolvedLat === undefined || resolvedLng === undefined) {
+    const parsedFromAddr =
+      parseCoordinatesFromText(String(o.deliveryAddress?.address || '')) ||
+      parseCoordinatesFromText(String(o.deliveryAddress?.notes || ''));
+    if (parsedFromAddr) {
+      resolvedLat = parsedFromAddr.lat;
+      resolvedLng = parsedFromAddr.lng;
+    } else if (tgSavedProfile && Number.isFinite(tgSavedProfile.lat) && Number.isFinite(tgSavedProfile.lng)) {
+      resolvedLat = tgSavedProfile.lat;
+      resolvedLng = tgSavedProfile.lng;
+    }
+  }
+
+  const resolvedPhone = String(o.customerPhone || '').trim() || tgSavedProfile?.phone || '';
 
   const newOrder: Order = {
     id: `ord_${Date.now()}`,
@@ -2216,8 +2589,9 @@ app.post('/api/orders', requireTelegramOrAdmin, async (req, res) => {
     customerName:
       String(o.customerName || '').trim() ||
       [tgUser?.first_name, tgUser?.last_name].filter(Boolean).join(' ') ||
-      'Diller mijoz',
-    customerPhone: String(o.customerPhone || '').trim(),
+      tgSavedProfile?.name ||
+      'Mijoz',
+    customerPhone: resolvedPhone,
     customerTelegramId,
     branchId,
     branchName,
@@ -2233,9 +2607,11 @@ app.post('/api/orders', requireTelegramOrAdmin, async (req, res) => {
     orderStatus: 'pending',
     deliveryType: o.deliveryType || 'standard',
     deliveryAddress: {
-      address: String(o.deliveryAddress?.address || '').trim(),
-      lat: o.deliveryAddress?.lat ? Number(o.deliveryAddress.lat) : undefined,
-      lng: o.deliveryAddress?.lng ? Number(o.deliveryAddress.lng) : undefined,
+      address:
+        String(o.deliveryAddress?.address || '').trim() ||
+        (resolvedLat !== undefined && resolvedLng !== undefined ? `GPS: ${resolvedLat}, ${resolvedLng}` : ''),
+      lat: resolvedLat,
+      lng: resolvedLng,
       notes: o.deliveryAddress?.notes ? String(o.deliveryAddress.notes) : undefined,
     },
     createdAt: new Date().toISOString(),
@@ -2299,7 +2675,7 @@ app.post('/api/orders', requireTelegramOrAdmin, async (req, res) => {
 
   orders.unshift(newOrder);
   saveCatalogCache();
-  addAuditLog('NEW_ORDER', 'Orders', `Yangi diller buyurtmasi: #${newOrder.orderNumber} (${newOrder.finalTotal.toLocaleString()} UZS)`);
+  addAuditLog('NEW_ORDER', 'Orders', `Yangi mijoz buyurtmasi: #${newOrder.orderNumber} (${newOrder.finalTotal.toLocaleString()} UZS)`);
   notifyAdminNewOrder(newOrder);
   res.status(201).json(newOrder);
 });
@@ -3286,7 +3662,7 @@ app.get('/api/audit-logs', requireAdminAuth, (_req, res) => {
 app.get('/api/backup/download', requireAdminAuth, (_req, res) => {
   const backupData = {
     timestamp: new Date().toISOString(),
-    version: '4.0.0-DEALER',
+    version: '4.0.0-NDGROUP',
     branches,
     categories,
     products,
@@ -3313,7 +3689,7 @@ app.post('/api/admin/ai-assistant', requireAdminAuth, async (req, res) => {
   try {
     const ai = getGeminiClient();
     const systemInstruction = `
-Siz Namdistribution group (NDGROUP) dillerlik tizimining Admin AI yordamchisisiz.
+Siz Namdistribution group (NDGROUP) savdo va distributsiya tizimining Admin AI yordamchisisiz.
 Real tizim ko'rsatkichlari:
 - Mahsulotlar soni: ${products.length}
 - Kategoriyalar soni: ${categories.length}
@@ -3410,7 +3786,7 @@ app.post('/api/ai/marketing-campaign', requireAdminAuth, async (req, res) => {
   try {
     const ai = getGeminiClient();
     const prompt = `
-    Namdistribution group (NDGROUP) dillerlik kompaniyasi uchun xabar tayyorlang:
+    Namdistribution group (NDGROUP) kompaniyasi uchun mijozlarga xabar tayyorlang:
     Mavzu: ${topic || 'Yangi yetkazib berish'}
     Kanal: ${channel || 'telegram'}
     Auditoriya: ${targetAudience || 'Hamkor do‘konlar'}
@@ -3603,20 +3979,38 @@ async function fetchBotMe(token: string) {
   return null;
 }
 
-app.get('/api/telegram/config', requireAdminAuth, async (_req, res) => {
-  if (TELEGRAM_BOT_TOKEN && !cachedBotInfo) {
-    cachedBotInfo = await fetchBotMe(TELEGRAM_BOT_TOKEN);
-  }
-  res.json({
+function buildTelegramConfigPayload(req?: express.Request) {
+  const reqHost = req ? req.get('x-forwarded-host') || req.get('host') : '';
+  const reqProto = req ? req.get('x-forwarded-proto') || req.protocol || 'https' : 'https';
+  const reqOrigin = reqHost ? `${reqProto}://${reqHost}`.replace('ais-dev-', 'ais-pre-') : '';
+
+  return {
     botTokenConfigured: Boolean(TELEGRAM_BOT_TOKEN),
     botTokenPrefix: TELEGRAM_BOT_TOKEN ? `${TELEGRAM_BOT_TOKEN.substring(0, 10)}...` : null,
     admins: telegramAdmins,
     customWebAppUrl: CUSTOM_WEB_APP_URL,
     webAppUrl: getTelegramWebAppUrl(),
     adminPanelUrl: getAdminPanelUrl(),
+    clientQrToken: CLIENT_QR_TOKEN,
+    clientQrUrl: getClientQrWebAppUrl(reqOrigin),
+    telegramBotQrUrl: cachedBotInfo?.username ? `https://t.me/${cachedBotInfo.username}?start=qr` : '',
+    guideVideo: {
+      configured: hasConfiguredGuideVideo(),
+      url: GUIDE_VIDEO_URL,
+      fileId: GUIDE_VIDEO_FILE_ID,
+      fileName: GUIDE_VIDEO_FILE_NAME,
+      hasUploadedFile: HAS_UPLOADED_GUIDE_VIDEO || fs.existsSync(GUIDE_VIDEO_PATH),
+    },
     botInfo: cachedBotInfo,
     status: TELEGRAM_BOT_TOKEN ? (cachedBotInfo ? 'ACTIVE_POLLING' : 'TOKEN_INVALID') : 'NOT_CONFIGURED',
-  });
+  };
+}
+
+app.get('/api/telegram/config', requireAdminAuth, async (req, res) => {
+  if (TELEGRAM_BOT_TOKEN && !cachedBotInfo) {
+    cachedBotInfo = await fetchBotMe(TELEGRAM_BOT_TOKEN);
+  }
+  res.json(buildTelegramConfigPayload(req));
 });
 
 app.post('/api/telegram/config', requireAdminAuth, async (req, res) => {
@@ -3694,15 +4088,99 @@ app.post('/api/telegram/config', requireAdminAuth, async (req, res) => {
 
   res.json({
     success: true,
-    botTokenConfigured: Boolean(TELEGRAM_BOT_TOKEN),
-    botTokenPrefix: TELEGRAM_BOT_TOKEN ? `${TELEGRAM_BOT_TOKEN.substring(0, 10)}...` : null,
-    admins: telegramAdmins,
-    customWebAppUrl: CUSTOM_WEB_APP_URL,
-    webAppUrl: getTelegramWebAppUrl(),
-    adminPanelUrl: getAdminPanelUrl(),
-    botInfo: cachedBotInfo,
-    status: TELEGRAM_BOT_TOKEN ? (cachedBotInfo ? 'ACTIVE_POLLING' : 'TOKEN_INVALID') : 'NOT_CONFIGURED',
+    ...buildTelegramConfigPayload(req),
   });
+});
+
+app.post('/api/telegram/qr-regenerate', requireAdminAuth, (req, res) => {
+  CLIENT_QR_TOKEN = crypto.randomBytes(12).toString('hex');
+  addAuditLog('REGENERATE_CLIENT_QR', 'Security', 'Mijoz paneli uchun yangi maxsus QR kod yaratildi');
+  saveCatalogCache();
+  res.json({
+    success: true,
+    ...buildTelegramConfigPayload(req),
+  });
+});
+
+app.post('/api/telegram/guide-video', requireAdminAuth, async (req, res) => {
+  const { url, fileId, videoBase64, mimeType, fileName } = req.body || {};
+
+  if (typeof videoBase64 === 'string' && videoBase64.trim() !== '') {
+    const cleanB64 = videoBase64.replace(/^data:video\/[a-zA-Z0-9.+-]+;base64,/, '').trim();
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (buf.length < 100) {
+      return res.status(400).json({ error: "Video fayli bo'sh yoki noto'g'ri." });
+    }
+    if (buf.length > 15 * 1024 * 1024) {
+      return res.status(400).json({ error: 'Video hajmi 15 MB dan oshmasligi kerak (katta video uchun URL yoki Telegram botga yuboring).' });
+    }
+    const cleanMime = typeof mimeType === 'string' && mimeType.startsWith('video/') ? mimeType : 'video/mp4';
+    try {
+      if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(GUIDE_VIDEO_PATH, buf);
+    } catch (err: any) {
+      console.warn('Guide video disk write warning:', err?.message || err);
+    }
+    if (isTursoConfigured()) {
+      await writeSdPhotoToTurso(TURSO_GUIDE_VIDEO_KEY, cleanMime, buf).catch(() => {});
+    }
+    GUIDE_VIDEO_URL = '';
+    GUIDE_VIDEO_FILE_ID = '';
+    GUIDE_VIDEO_MIME_TYPE = cleanMime;
+    GUIDE_VIDEO_FILE_NAME = String(fileName || 'ndgroup_qollanma.mp4').slice(0, 100);
+    HAS_UPLOADED_GUIDE_VIDEO = true;
+    addAuditLog('UPDATE_GUIDE_VIDEO', 'Security', `Bot yo'riqnoma videosi yuklandi (${Math.round(buf.length / 1024)} KB)`);
+    saveCatalogCache();
+    return res.json({ success: true, ...buildTelegramConfigPayload(req) });
+  }
+
+  if (typeof fileId === 'string' && fileId.trim() !== '') {
+    GUIDE_VIDEO_FILE_ID = fileId.trim().slice(0, 200);
+    GUIDE_VIDEO_URL = '';
+    HAS_UPLOADED_GUIDE_VIDEO = false;
+    GUIDE_VIDEO_FILE_NAME = 'Telegram Video';
+    addAuditLog('UPDATE_GUIDE_VIDEO', 'Security', "Bot yo'riqnoma videosi (Telegram file_id) saqlandi");
+    saveCatalogCache();
+    return res.json({ success: true, ...buildTelegramConfigPayload(req) });
+  }
+
+  if (typeof url === 'string' && url.trim() !== '') {
+    try {
+      const parsed = new URL(url.trim());
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return res.status(400).json({ error: "Noto'g'ri video URL protokoli." });
+      }
+      GUIDE_VIDEO_URL = parsed.toString();
+      GUIDE_VIDEO_FILE_ID = '';
+      HAS_UPLOADED_GUIDE_VIDEO = false;
+      GUIDE_VIDEO_FILE_NAME = parsed.pathname.split('/').pop() || 'Video URL';
+      addAuditLog('UPDATE_GUIDE_VIDEO', 'Security', "Bot yo'riqnoma video havolasi saqlandi");
+      saveCatalogCache();
+      return res.json({ success: true, ...buildTelegramConfigPayload(req) });
+    } catch {
+      return res.status(400).json({ error: "Noto'g'ri video URL manzili." });
+    }
+  }
+
+  return res.status(400).json({ error: 'Video fayl, URL yoki Telegram file_id kiriting.' });
+});
+
+app.delete('/api/telegram/guide-video', requireAdminAuth, async (req, res) => {
+  GUIDE_VIDEO_URL = '';
+  GUIDE_VIDEO_FILE_ID = '';
+  GUIDE_VIDEO_FILE_NAME = '';
+  HAS_UPLOADED_GUIDE_VIDEO = false;
+  try {
+    if (fs.existsSync(GUIDE_VIDEO_PATH)) fs.unlinkSync(GUIDE_VIDEO_PATH);
+  } catch {
+    // ignore
+  }
+  if (isTursoConfigured()) {
+    await tursoPipeline([{ sql: 'DELETE FROM sd_photos WHERE image_id = ?', args: [{ type: 'text', value: TURSO_GUIDE_VIDEO_KEY }] }]).catch(() => {});
+  }
+  saveCatalogCache();
+  addAuditLog('DELETE_GUIDE_VIDEO', 'Security', "Bot yo'riqnoma videosi o'chirildi");
+  res.json({ success: true, ...buildTelegramConfigPayload(req) });
 });
 
 app.post('/api/telegram/reset', requireAdminAuth, async (_req, res) => {
@@ -3741,7 +4219,7 @@ app.post('/api/telegram/test-notification', requireAdminAuth, async (req, res) =
   for (const admin of activeAdmins) {
     const testText =
       message ||
-      `🔔 <b>TEST BILDIRISHNOMA</b>\n\nHurmatli <b>${admin.name}</b> (<code>${admin.chatId}</code>), Namdistribution group (NDGROUP) dillerlik boti ulandi!`;
+      `🔔 <b>TEST BILDIRISHNOMA</b>\n\nHurmatli <b>${admin.name}</b> (<code>${admin.chatId}</code>), Namdistribution group (NDGROUP) mijozlar boti ulandi!`;
     const r: any = await sendTelegramMessage(admin.chatId, testText);
     results.push({
       chatId: admin.chatId,
@@ -3793,6 +4271,51 @@ async function handleTelegramUpdate(update: any) {
       return;
     }
 
+    if (data === 'guide_video') {
+      const sentVideo = await sendTelegramGuideVideo(chatId, appUrl);
+      if (!sentVideo) {
+        const guideUrl = appUrl && appUrl.startsWith('http') ? `${appUrl.replace(/\/+$/, '')}/?guide=1` : '';
+        const guideMsg =
+          `🎬 <b>Botdan foydalanish bo'yicha qo'llanma:</b>\n\n` +
+          `1️⃣ <b>Telefon va Joylashuv:</b> Pastdagi tugmalar orqali telefon raqam va do'kon joylashuvini yuboring.\n` +
+          `2️⃣ <b>Katalog:</b> "🛒 Mijoz Katalogini Ochish" tugmasini bosing va kerakli mahsulotlarni savatga qo'shing.\n` +
+          `3️⃣ <b>Buyurtma:</b> Savatda manzilni tekshirib tasdiqlang — buyurtmangiz darhol operatorga boradi!`;
+        await sendTelegramMessage(
+          chatId,
+          guideMsg,
+          guideUrl
+            ? { inline_keyboard: [[{ text: '▶️ Video Qo‘llanmani Ochish', web_app: { url: guideUrl } }]] }
+            : undefined
+        );
+      }
+      return;
+    }
+
+    if (data.startsWith('set_guide_msg_')) {
+      if (!isAuthorizedTelegramAdmin(fromId)) {
+        await sendTelegramMessage(chatId, '⛔ Ushbu amal faqat tizim adminlari uchun ruxsat etilgan.');
+        return;
+      }
+      const key = data.replace('set_guide_msg_', '');
+      const picked = pendingAdminVideoSelections.get(key);
+      if (!picked) {
+        await sendTelegramMessage(chatId, '⚠️ Video ma’lumoti eskirgan. Videoni qaytadan yuboring.');
+        return;
+      }
+      GUIDE_VIDEO_FILE_ID = picked.fileId;
+      GUIDE_VIDEO_URL = '';
+      GUIDE_VIDEO_MIME_TYPE = picked.mimeType;
+      GUIDE_VIDEO_FILE_NAME = picked.fileName;
+      HAS_UPLOADED_GUIDE_VIDEO = false;
+      saveCatalogCache();
+      addAuditLog('UPDATE_GUIDE_VIDEO', 'Security', `Admin ${fromId} Telegram orqali yo'riqnoma video o'rnatdi`);
+      await sendTelegramMessage(
+        chatId,
+        `✅ <b>Yo'riqnoma video muvaffaqiyatli o'rnatildi!</b>\nEndi botga kirgan barcha mijozlarga shu video ko'rsatiladi.`
+      );
+      return;
+    }
+
     if (data === 'my_orders') {
       const senderOrders = orders.filter((o) => o.customerTelegramId === String(fromId));
       const lastOrder = senderOrders[0];
@@ -3808,15 +4331,102 @@ async function handleTelegramUpdate(update: any) {
     return;
   }
 
+  // Handle Admin sending a tutorial video directly to the bot
+  if (update.message && (update.message.video || (update.message.document && String(update.message.document.mime_type || '').startsWith('video/')))) {
+    const chatId = update.message.chat.id;
+    const fromId = update.message.from?.id || chatId;
+    if (isAuthorizedTelegramAdmin(fromId)) {
+      const vidObj = update.message.video || update.message.document;
+      const fileId = String(vidObj?.file_id || '');
+      const mimeType = String(vidObj?.mime_type || 'video/mp4');
+      const fileName = String(vidObj?.file_name || 'ndgroup_qollanma.mp4');
+      const caption = String(update.message.caption || '').toLowerCase();
+
+      if (fileId && (caption.includes('/setvideo') || caption.includes('yoriqnoma') || caption.includes('qollanma'))) {
+        GUIDE_VIDEO_FILE_ID = fileId;
+        GUIDE_VIDEO_URL = '';
+        GUIDE_VIDEO_MIME_TYPE = mimeType;
+        GUIDE_VIDEO_FILE_NAME = fileName;
+        HAS_UPLOADED_GUIDE_VIDEO = false;
+        saveCatalogCache();
+        addAuditLog('UPDATE_GUIDE_VIDEO', 'Security', `Admin ${fromId} botga /setvideo bilan yo'riqnoma video yukladi`);
+        await sendTelegramMessage(
+          chatId,
+          `✅ <b>Yo'riqnoma video saqlandi!</b>\nEndi /start bosgan barcha mijozlarga shu video yuboriladi.`
+        );
+      } else if (fileId) {
+        const msgKey = `${chatId}_${update.message.message_id}`;
+        pendingAdminVideoSelections.set(msgKey, { fileId, mimeType, fileName });
+        await sendTelegramMessage(
+          chatId,
+          `🎬 Video qabul qilindi. Buni mijozlar uchun <b>yo'riqnoma videosi</b> sifatida o'rnatasizmi?\n\nTelegram File ID: <code>${fileId}</code>`,
+          {
+            inline_keyboard: [[{ text: "🎬 Yo'riqnoma Video Qilib O'rnatish", callback_data: `set_guide_msg_${msgKey}` }]],
+          }
+        );
+      }
+      return;
+    }
+  }
+
+  // Handle Client sharing GPS Location directly in Telegram bot chat
+  if (update.message && update.message.location) {
+    const chatId = update.message.chat.id;
+    const fromId = String(update.message.from?.id || chatId);
+    const lat = Number(update.message.location.latitude);
+    const lng = Number(update.message.location.longitude);
+    const senderName = [update.message.from?.first_name, update.message.from?.last_name].filter(Boolean).join(' ') || 'Mijoz';
+
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      const existing = telegramUserProfiles.get(fromId) || { updatedAt: new Date().toISOString() };
+      telegramUserProfiles.set(fromId, {
+        ...existing,
+        name: existing.name || senderName,
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6)),
+        updatedAt: new Date().toISOString(),
+      });
+      saveCatalogCache();
+    }
+
+    const keyboard =
+      appUrl && appUrl.startsWith('http')
+        ? {
+            inline_keyboard: [
+              [{ text: '🛒 Mijoz Katalogini Ochish', web_app: { url: appUrl } }],
+              [{ text: '🎬 Botdan foydalanish videosi', callback_data: 'guide_video' }],
+            ],
+          }
+        : undefined;
+
+    await sendTelegramMessage(
+      chatId,
+      `📍 <b>Joylashuvingiz saqlandi!</b> (<code>${lat.toFixed(5)}, ${lng.toFixed(5)}</code>)\nBuyurtma berganingizda ushbu geolokatsiya admin botiga avtomatik yuboriladi.`,
+      keyboard
+    );
+    return;
+  }
+
   if (update.message && update.message.contact) {
     const chatId = update.message.chat.id;
+    const fromId = String(update.message.from?.id || chatId);
     const phoneNumber = update.message.contact.phone_number;
     const senderName = update.message.from?.first_name || 'Mijoz';
+
+    const existing = telegramUserProfiles.get(fromId) || { updatedAt: new Date().toISOString() };
+    telegramUserProfiles.set(fromId, {
+      ...existing,
+      phone: phoneNumber,
+      name: existing.name || senderName,
+      updatedAt: new Date().toISOString(),
+    });
+    saveCatalogCache();
 
     const keyboard = appUrl
       ? {
           inline_keyboard: [
-            [{ text: '🛒 Diller Katalogini Ochish', web_app: { url: appUrl } }],
+            [{ text: '🛒 Mijoz Katalogini Ochish', web_app: { url: appUrl } }],
+            [{ text: '🎬 Botdan foydalanish videosi', callback_data: 'guide_video' }],
             [{ text: '📦 Buyurtmalarim', callback_data: 'my_orders' }],
           ],
         }
@@ -3824,7 +4434,7 @@ async function handleTelegramUpdate(update: any) {
 
     await sendTelegramMessage(
       chatId,
-      `✅ <b>Rahmat, ${senderName}!</b> Telefon raqamingiz qabul qilindi: <b>${phoneNumber}</b>.\nBuyurtma berish uchun katalog Mini App-ni oching.`,
+      `✅ <b>Rahmat, ${senderName}!</b> Telefon raqamingiz qabul qilindi: <b>${phoneNumber}</b>.\nEndi pastdagi tugma orqali do'kon joylashuvini ham yuborishingiz yoki katalogni ochishingiz mumkin.`,
       keyboard
     );
     return;
@@ -3834,31 +4444,57 @@ async function handleTelegramUpdate(update: any) {
     const chatId = update.message.chat.id;
     const fromId = update.message.from?.id || chatId;
     const text = update.message.text.trim();
-    const senderName = update.message.from?.first_name || 'Hamkor';
+    const senderName = update.message.from?.first_name || 'Mijoz';
 
     if (text === '/myid') {
       await sendTelegramMessage(chatId, `🆔 Sizning Telegram Chat ID raqamingiz: <code>${fromId}</code>`);
       return;
     }
 
-    if (text === '/start' || text === '/help') {
+    if (text === '/video') {
+      const sent = await sendTelegramGuideVideo(chatId, appUrl);
+      if (!sent && appUrl && appUrl.startsWith('http')) {
+        await sendTelegramMessage(chatId, `🎬 Botdan foydalanish qo'llanmasini ko'rish:`, {
+          inline_keyboard: [[{ text: '▶️ Video Qo‘llanmani Ochish', web_app: { url: `${appUrl.replace(/\/+$/, '')}/?guide=1` } }]],
+        });
+      }
+      return;
+    }
+
+    if (text.startsWith('/start') || text === '/help') {
       const isAdminUser = isAuthorizedTelegramAdmin(fromId);
       const welcomeText =
-        `<b>Assalomu alaykum, ${senderName}! Namdistribution group (NDGROUP) rasmiy dillerlik botiga xush kelibsiz.</b>\n\n` +
+        `<b>Assalomu alaykum, ${senderName}! Namdistribution group (NDGROUP) rasmiy mijozlar botiga xush kelibsiz.</b>\n\n` +
         (isAdminUser
-          ? `🛡 Siz <b>Admin</b> sifatida ulangansiz. Yangi do'kon buyurtmalari sizga darhol yuboriladi.`
-          : `🏪 Do'koningiz uchun mahsulotlarga buyurtma berish uchun pastdagi <b>Katalog Mini App</b> tugmasini bosing.`);
+          ? `🛡 Siz <b>Admin</b> sifatida ulangansiz. Yangi mijoz buyurtmalari va geolokatsiyalari sizga darhol yuboriladi.\n💡 Botga video yuborib izohiga <code>/setvideo</code> yozsangiz, mijozlar uchun yo'riqnoma videosi sifatida saqlanadi.`
+          : `🛒 Mahsulotlarga buyurtma berish uchun pastdagi <b>Katalog</b> tugmasini bosing. Yetkazib berish tezlashishi uchun telefon raqamingiz va joylashuvingizni ham yuborib qo'yishingiz mumkin.`);
 
       const contactKeyboard = {
-        keyboard: [[{ text: '📱 Telefon raqamni yuborish', request_contact: true }]],
+        keyboard: [
+          [
+            { text: '📱 Telefon raqamni yuborish', request_contact: true },
+            { text: '📍 Joylashuvni yuborish', request_location: true },
+          ],
+        ],
         resize_keyboard: true,
-        one_time_keyboard: true,
+        one_time_keyboard: false,
       };
       await sendTelegramMessage(chatId, welcomeText, contactKeyboard);
 
+      // Automatically send tutorial video if configured on /start
+      await sendTelegramGuideVideo(chatId, appUrl);
+
       if (appUrl && appUrl.startsWith('http')) {
+        const inlineRows: any[] = [
+          [{ text: '🛒 Mijoz Katalogini Ochish', web_app: { url: appUrl } }],
+          [
+            hasConfiguredGuideVideo()
+              ? { text: '🎬 Botdan foydalanish videosi', callback_data: 'guide_video' }
+              : { text: '🎬 Video Qo‘llanmani Ko‘rish', web_app: { url: `${appUrl.replace(/\/+$/, '')}/?guide=1` } },
+          ],
+        ];
         await sendTelegramMessage(chatId, `Buyurtma berish ilovasini ochish:`, {
-          inline_keyboard: [[{ text: '🛒 Diller Mini App-ni Ochish', web_app: { url: appUrl } }]],
+          inline_keyboard: inlineRows,
         });
       }
       return;
@@ -3872,12 +4508,17 @@ async function handleTelegramUpdate(update: any) {
       searchRes.length > 0
         ? `🔎 <b>Katalogdan topilgan mahsulotlar:</b>\n\n` +
           searchRes.map((p) => `• <b>${p.nameUz}</b> — ${p.price.toLocaleString()} UZS`).join('\n') +
-          `\n\nBuyurtma berish uchun Mini App katalogidan foydalaning.`
-        : `Buyurtma rasmiylashtirish va real narx-qoldiqlarni ko'rish uchun pastdagi <b>Mini App</b> tugmasini oching.`;
+          `\n\nBuyurtma berish uchun katalog ilovasidan foydalaning.`
+        : `Buyurtma rasmiylashtirish va real narx-qoldiqlarni ko'rish uchun pastdagi <b>Katalog</b> tugmasini oching.`;
 
     const keyboard =
       appUrl && appUrl.startsWith('http')
-        ? { inline_keyboard: [[{ text: '🛒 Mini App-ni Ochish', web_app: { url: appUrl } }]] }
+        ? {
+            inline_keyboard: [
+              [{ text: '🛒 Mijoz Katalogini Ochish', web_app: { url: appUrl } }],
+              [{ text: '🎬 Botdan foydalanish videosi', callback_data: 'guide_video' }],
+            ],
+          }
         : undefined;
 
     await sendTelegramMessage(chatId, reply, keyboard);

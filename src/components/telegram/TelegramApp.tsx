@@ -26,11 +26,13 @@ import {
   Bot,
   Send,
   Building2,
+  Film,
 } from 'lucide-react';
 import { Product, Category, Branch, Order, PaymentMethod, SystemSettings, Promotion, PartnerBrand } from '../../types';
 import { getStoreSettings, subscribeStoreSettings, StoreSettings } from '../../utils/storeSettings';
 import { getAutoProductImage, isProductInStock, getTotalStock } from '../../utils/productUtils';
 import { PartnerBrandsCarousel } from './PartnerBrandsCarousel';
+import { GuideVideoModal } from './GuideVideoModal';
 import {
   fetchProducts,
   fetchCategories,
@@ -41,10 +43,12 @@ import {
   fetchPromotions,
   fetchPartnerBrands,
   askClientAiConsultant,
+  fetchClientSavedProfile,
 } from '../../services/api';
 
 interface TelegramAppProps {
   initialTab?: string;
+  initialGuideOpen?: boolean;
 }
 
 type TabType = 'catalog' | 'cart' | 'ai' | 'orders' | 'order_success' | 'profile';
@@ -59,9 +63,11 @@ interface AiChatMessage {
 
 const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
-export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab }) => {
+export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGuideOpen }) => {
   const prefersReducedMotion = useReducedMotion();
-  const [showSplash, setShowSplash] = useState<boolean>(true);
+  const [showSplash, setShowSplash] = useState<boolean>(!initialGuideOpen);
+  const [isGuideModalOpen, setIsGuideModalOpen] = useState<boolean>(Boolean(initialGuideOpen));
+  const [hasGuideVideo, setHasGuideVideo] = useState<boolean>(false);
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(() => getStoreSettings());
 
   useEffect(() => {
@@ -125,42 +131,105 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab }) => {
       "Namangan va vodiy bo'ylab ulgurji savdo hamda tezkor distributsiya xizmati. Sifatli mahsulotlarni to'g'ridan-to'g'ri ombordan qulay narxlarda yetkazib beramiz.",
     contactPhone: '+998 90 123 45 67',
   });
-  const [gpsLocation, setGpsLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [gpsLocation, setGpsLocation] = useState<{ lat: number; lng: number } | null>(() => {
+    try {
+      const saved = localStorage.getItem('tg_user_gps');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Number.isFinite(Number(parsed?.lat)) && Number.isFinite(Number(parsed?.lng))) {
+          return { lat: Number(parsed.lat), lng: Number(parsed.lng) };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
   const [isGettingGps, setIsGettingGps] = useState(false);
   const [gpsNotice, setGpsNotice] = useState<string | null>(null);
 
+  const applyDetectedCoordinates = (rawLat: number, rawLng: number) => {
+    const lat = Number(rawLat.toFixed(6));
+    const lng = Number(rawLng.toFixed(6));
+    const coords = { lat, lng };
+    setGpsLocation(coords);
+    try {
+      localStorage.setItem('tg_user_gps', JSON.stringify(coords));
+    } catch {
+      // ignore
+    }
+    if (!deliveryAddress.trim()) {
+      const coordText = `GPS: ${lat}, ${lng}`;
+      setDeliveryAddress(coordText);
+      localStorage.setItem('tg_user_address', coordText);
+    }
+    setGpsNotice(null);
+    setIsGettingGps(false);
+  };
+
   const handleGetGpsLocation = () => {
     setGpsNotice(null);
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setGpsNotice("Qurilmangizda GPS geolokatsiya qo'llab-quvvatlanmaydi. Telegram ilovasida joylashuv ruxsatini yoqing.");
-      return;
-    }
     setIsGettingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const lat = Number(position.coords.latitude.toFixed(6));
-        const lng = Number(position.coords.longitude.toFixed(6));
-        setGpsLocation({ lat, lng });
-        if (!deliveryAddress.trim()) {
-          const coordText = `GPS: ${lat}, ${lng}`;
-          setDeliveryAddress(coordText);
-          localStorage.setItem('tg_user_address', coordText);
-        }
-        setGpsNotice(null);
+
+    const tryNavigatorGeolocation = () => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        setGpsNotice(
+          "Qurilmada brauzer GPS qo'llab-quvvatlanmaydi. Telegram bot chatidagi '📍 Joylashuvni yuborish' tugmasidan yuborsangiz ham avtomatik saqlanadi."
+        );
         setIsGettingGps(false);
-      },
-      (err) => {
-        const reason =
-          err?.code === 1
-            ? "GPS ruxsati berilmadi. Iltimos, Telegram sozlamalaridan joylashuvga ruxsat bering."
-            : err?.code === 3
-            ? "GPS signalini aniqlash vaqti tugadi. Ochiqroq joyda qayta urinib ko'ring."
-            : "GPS joylashuvni aniqlab bo'lmadi. Iltimos, qayta urinib ko'ring.";
-        setGpsNotice(reason);
-        setIsGettingGps(false);
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
-    );
+        return;
+      }
+
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          applyDetectedCoordinates(position.coords.latitude, position.coords.longitude);
+        },
+        () => {
+          // Automatic fallback to network/Wi-Fi geolocation for indoor shops
+          navigator.geolocation.getCurrentPosition(
+            (posFallback) => {
+              applyDetectedCoordinates(posFallback.coords.latitude, posFallback.coords.longitude);
+            },
+            (err) => {
+              const reason =
+                err?.code === 1
+                  ? "GPS ruxsati berilmadi. Telegram sozlamalaridan joylashuvga ruxsat bering yoki bot chatiga '📍 Joylashuvni yuborish' tugmasini bosing."
+                  : err?.code === 3
+                  ? "GPS signalini aniqlash vaqti tugadi. Ochiqroq joyda urinib ko'ring yoki bot chatidan joylashuv yuboring."
+                  : "GPS joylashuvni aniqlab bo'lmadi. Bot chatidan '📍 Joylashuvni yuborish' orqali yuborishingiz mumkin.";
+              setGpsNotice(reason);
+              setIsGettingGps(false);
+            },
+            { enableHighAccuracy: false, timeout: 12000, maximumAge: 180000 }
+          );
+        },
+        { enableHighAccuracy: true, timeout: 6500, maximumAge: 30000 }
+      );
+    };
+
+    try {
+      const locMgr = (window as any).Telegram?.WebApp?.LocationManager;
+      if (locMgr && typeof locMgr.init === 'function' && typeof locMgr.getLocation === 'function') {
+        locMgr.init(() => {
+          if (locMgr.isLocationAvailable && locMgr.isAccessGranted !== false) {
+            locMgr.getLocation((locData: any) => {
+              if (locData && Number.isFinite(Number(locData.latitude)) && Number.isFinite(Number(locData.longitude))) {
+                applyDetectedCoordinates(Number(locData.latitude), Number(locData.longitude));
+              } else {
+                tryNavigatorGeolocation();
+              }
+            });
+          } else {
+            tryNavigatorGeolocation();
+          }
+        });
+        return;
+      }
+    } catch {
+      // fall back to navigator.geolocation
+    }
+
+    tryNavigatorGeolocation();
   };
 
   // Orders State
@@ -211,7 +280,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab }) => {
     if (!silent) setIsLoadingCatalog(true);
     setLoadError(null);
     try {
-      const [pList, cList, bList, ordersList, stData, promosList, brandsList] = await Promise.all([
+      const [pList, cList, bList, ordersList, stData, promosList, brandsList, savedProfile] = await Promise.all([
         fetchProducts(),
         fetchCategories(),
         fetchBranches(),
@@ -219,6 +288,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab }) => {
         fetchSettings().catch(() => null),
         fetchPromotions().catch(() => []),
         fetchPartnerBrands().catch(() => []),
+        fetchClientSavedProfile().catch(() => null),
       ]);
       setProducts(pList);
       setCategories(cList);
@@ -227,6 +297,32 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab }) => {
       if (stData) setSystemSettings(stData);
       setPromotions(promosList || []);
       setPartnerBrands(brandsList || []);
+      if (savedProfile) {
+        if (typeof savedProfile.hasGuideVideo === 'boolean') {
+          setHasGuideVideo(savedProfile.hasGuideVideo);
+        }
+        if (savedProfile.phone && !localStorage.getItem('tg_user_phone')) {
+          setCustomerPhone(savedProfile.phone);
+          localStorage.setItem('tg_user_phone', savedProfile.phone);
+        }
+        if (
+          Number.isFinite(Number(savedProfile.lat)) &&
+          Number.isFinite(Number(savedProfile.lng)) &&
+          !gpsLocation
+        ) {
+          const coords = {
+            lat: Number(Number(savedProfile.lat).toFixed(6)),
+            lng: Number(Number(savedProfile.lng).toFixed(6)),
+          };
+          setGpsLocation(coords);
+          localStorage.setItem('tg_user_gps', JSON.stringify(coords));
+          if (!localStorage.getItem('tg_user_address')) {
+            const addr = `GPS: ${coords.lat}, ${coords.lng}`;
+            setDeliveryAddress(addr);
+            localStorage.setItem('tg_user_address', addr);
+          }
+        }
+      }
       if (bList.length > 0) {
         setSelectedBranch((prev) => (prev && bList.some((b) => b.id === prev.id) ? prev : bList[0]));
       }
@@ -683,6 +779,16 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab }) => {
                 ))}
               </select>
             )}
+
+            <motion.button
+              whileTap={{ scale: 0.92 }}
+              onClick={() => setIsGuideModalOpen(true)}
+              className="min-h-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 text-[11px] font-bold transition-colors cursor-pointer"
+              title="Qo'llanma video"
+            >
+              <Film className="w-3.5 h-3.5" />
+              <span className="hidden xs:inline sm:inline">Qo&apos;llanma</span>
+            </motion.button>
 
             <motion.button
               whileTap={{ scale: 0.92 }}
@@ -2031,6 +2137,13 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab }) => {
           onClose={() => setSelectedTelegramNakladnoyOrder(null)}
         />
       )}
+
+      {/* Bot & Mini App Tutorial Video Modal */}
+      <GuideVideoModal
+        open={isGuideModalOpen}
+        hasCustomVideo={hasGuideVideo}
+        onClose={() => setIsGuideModalOpen(false)}
+      />
     </div>
   );
 };
