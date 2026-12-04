@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { exportToExcel } from '../../utils/excelUtils';
 import { NakladnoyModal } from '../admin/NakladnoyModal';
@@ -157,8 +157,74 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   });
   const [isGettingGps, setIsGettingGps] = useState(false);
   const [gpsNotice, setGpsNotice] = useState<string | null>(null);
+  const [manualLocationLink, setManualLocationLink] = useState('');
+  const gpsWatchIdRef = useRef<number | null>(null);
+  const gpsTimeoutGuardRef = useRef<number | null>(null);
+  const gpsAttemptIdRef = useRef<number>(0);
+
+  const clearGpsWatchers = () => {
+    if (gpsWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      try {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+      } catch {
+        // ignore
+      }
+      gpsWatchIdRef.current = null;
+    }
+    if (gpsTimeoutGuardRef.current !== null) {
+      window.clearTimeout(gpsTimeoutGuardRef.current);
+      gpsTimeoutGuardRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearGpsWatchers();
+  }, []);
+
+  const parseMapLocationInput = (rawInput: string): { lat: number; lng: number } | null => {
+    const trimmed = String(rawInput || '').trim();
+    if (!trimmed) return null;
+    let decoded = trimmed;
+    try {
+      decoded = decodeURIComponent(trimmed);
+    } catch {
+      // keep raw
+    }
+
+    const isValidPair = (lat: number, lng: number) =>
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      Math.abs(lat) <= 90 &&
+      Math.abs(lng) <= 180 &&
+      !(lat === 0 && lng === 0);
+
+    // Yandex Maps uses lon,lat order in ll= / pt= / whatshere[point]=
+    const isYandex = /yandex\./i.test(decoded);
+    if (isYandex) {
+      const yMatch = decoded.match(/(?:ll|pt|whatshere\[point\])=(-?\d{1,3}\.\d+)[,\s]+(-?\d{1,3}\.\d+)/i);
+      if (yMatch) {
+        const lng = Number(yMatch[1]);
+        const lat = Number(yMatch[2]);
+        if (isValidPair(lat, lng)) return { lat, lng };
+      }
+    }
+
+    // Google Maps @lat,lng or Apple/Google ?ll=lat,lng / ?q=lat,lng / ?sll=lat,lng or direct "lat, lng"
+    const coordMatch = decoded.match(/(-?\d{1,2}\.\d{3,})[,\s]+(-?\d{1,3}\.\d{3,})/);
+    if (coordMatch) {
+      let lat = Number(coordMatch[1]);
+      let lng = Number(coordMatch[2]);
+      // In Central Asia / Uzbekistan, lat ~37-46 and lng ~56-73; auto-correct if pasted swapped
+      if (lat > 50 && lng >= 20 && lng <= 50) {
+        [lat, lng] = [lng, lat];
+      }
+      if (isValidPair(lat, lng)) return { lat, lng };
+    }
+    return null;
+  };
 
   const applyDetectedCoordinates = (rawLat: number, rawLng: number) => {
+    clearGpsWatchers();
     const lat = Number(rawLat.toFixed(6));
     const lng = Number(rawLng.toFixed(6));
     const coords = { lat, lng };
@@ -174,69 +240,165 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       localStorage.setItem('tg_user_address', coordText);
     }
     setGpsNotice(null);
+    setManualLocationLink('');
     setIsGettingGps(false);
   };
 
+  const handleApplyManualLocationLink = () => {
+    const parsed = parseMapLocationInput(manualLocationLink);
+    if (!parsed) {
+      setGpsNotice(
+        "Manzil havolasi yoki koordinata noto'g'ri. Masalan: 41.0012, 71.6725 yoki Google/Apple/Yandex Maps havolasini joylang."
+      );
+      return;
+    }
+    applyDetectedCoordinates(parsed.lat, parsed.lng);
+  };
+
   const handleGetGpsLocation = () => {
+    const attemptId = ++gpsAttemptIdRef.current;
+    clearGpsWatchers();
     setGpsNotice(null);
     setIsGettingGps(true);
 
+    const isIosDevice =
+      typeof navigator !== 'undefined' &&
+      (/iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
+        (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1));
+
+    const formatGeoErrorMessage = (errCode?: number) => {
+      if (errCode === 1) {
+        if (isIosDevice) {
+          return "iPhone'da joylashuvga ruxsat berilmagan. Safari satridagi 'aA' -> Veb-sayt sozlamalari -> Joylashuv -> 'Ruxsat berish' ni tanlang (yoki Sozlamalar -> Maxfiylik -> Joylashuv xizmatlari -> Safari). Pastdagi maydonga xarita havolasini ham joylashingiz mumkin.";
+        }
+        return "GPS ruxsati berilmadi. Brauzer/Telegram sozlamalaridan joylashuvga ruxsat bering yoki pastga xarita havolasini joylang.";
+      }
+      if (errCode === 3) {
+        return "GPS signalini aniqlash vaqti tugadi. Ochiqroq joyda urinib ko'ring yoki pastga xarita havolasini joylang.";
+      }
+      return "GPS joylashuvni aniqlab bo'lmadi. Xarita havolasini joylashingiz yoki bot chatidan '📍 Joylashuvni yuborish' orqali yuborishingiz mumkin.";
+    };
+
     const tryNavigatorGeolocation = () => {
+      if (attemptId !== gpsAttemptIdRef.current) return;
+
+      if (typeof window !== 'undefined' && window.isSecureContext === false) {
+        setGpsNotice("Brauzerda GPS faqat HTTPS (xavfsiz ulanish) orqali ishlaydi. Xarita havolasini joylang.");
+        setIsGettingGps(false);
+        return;
+      }
+
       if (typeof navigator === 'undefined' || !navigator.geolocation) {
         setGpsNotice(
-          "Qurilmada brauzer GPS qo'llab-quvvatlanmaydi. Telegram bot chatidagi '📍 Joylashuvni yuborish' tugmasidan yuborsangiz ham avtomatik saqlanadi."
+          "Qurilmada brauzer GPS qo'llab-quvvatlanmaydi. Pastga Google/Apple/Yandex Maps havolasini joylang yoki bot chatidan yuboring."
         );
         setIsGettingGps(false);
         return;
       }
 
+      // Hard safety timeout so Safari/iOS can never spin indefinitely
+      gpsTimeoutGuardRef.current = window.setTimeout(() => {
+        if (attemptId !== gpsAttemptIdRef.current) return;
+        clearGpsWatchers();
+        setGpsNotice(formatGeoErrorMessage(3));
+        setIsGettingGps(false);
+      }, 18000);
+
+      // Call synchronously on user tap with enableHighAccuracy: false first so iOS Safari resolves
+      // quickly indoors via Wi-Fi/Cellular without losing user gesture context
       navigator.geolocation.getCurrentPosition(
         (position) => {
+          if (attemptId !== gpsAttemptIdRef.current) return;
           applyDetectedCoordinates(position.coords.latitude, position.coords.longitude);
         },
-        () => {
-          // Automatic fallback to network/Wi-Fi geolocation for indoor shops
-          navigator.geolocation.getCurrentPosition(
-            (posFallback) => {
-              applyDetectedCoordinates(posFallback.coords.latitude, posFallback.coords.longitude);
-            },
-            (err) => {
-              const reason =
-                err?.code === 1
-                  ? "GPS ruxsati berilmadi. Telegram sozlamalaridan joylashuvga ruxsat bering yoki bot chatiga '📍 Joylashuvni yuborish' tugmasini bosing."
-                  : err?.code === 3
-                  ? "GPS signalini aniqlash vaqti tugadi. Ochiqroq joyda urinib ko'ring yoki bot chatidan joylashuv yuboring."
-                  : "GPS joylashuvni aniqlab bo'lmadi. Bot chatidan '📍 Joylashuvni yuborish' orqali yuborishingiz mumkin.";
-              setGpsNotice(reason);
-              setIsGettingGps(false);
-            },
-            { enableHighAccuracy: false, timeout: 12000, maximumAge: 180000 }
-          );
+        (firstErr) => {
+          if (attemptId !== gpsAttemptIdRef.current) return;
+          if (firstErr?.code === 1) {
+            clearGpsWatchers();
+            setGpsNotice(formatGeoErrorMessage(1));
+            setIsGettingGps(false);
+            return;
+          }
+
+          // Fallback to watchPosition (resolves on iOS Safari when single getCurrentPosition times out)
+          if (typeof navigator.geolocation.watchPosition === 'function') {
+            let resolved = false;
+            gpsWatchIdRef.current = navigator.geolocation.watchPosition(
+              (posFallback) => {
+                if (resolved || attemptId !== gpsAttemptIdRef.current) return;
+                resolved = true;
+                applyDetectedCoordinates(posFallback.coords.latitude, posFallback.coords.longitude);
+              },
+              (watchErr) => {
+                if (resolved || attemptId !== gpsAttemptIdRef.current) return;
+                resolved = true;
+                clearGpsWatchers();
+                setGpsNotice(formatGeoErrorMessage(watchErr?.code));
+                setIsGettingGps(false);
+              },
+              { enableHighAccuracy: true, timeout: 10000, maximumAge: 180000 }
+            );
+          } else {
+            clearGpsWatchers();
+            setGpsNotice(formatGeoErrorMessage(firstErr?.code));
+            setIsGettingGps(false);
+          }
         },
-        { enableHighAccuracy: true, timeout: 6500, maximumAge: 30000 }
+        { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 }
       );
     };
 
-    try {
-      const locMgr = (window as any).Telegram?.WebApp?.LocationManager;
-      if (locMgr && typeof locMgr.init === 'function' && typeof locMgr.getLocation === 'function') {
-        locMgr.init(() => {
-          if (locMgr.isLocationAvailable && locMgr.isAccessGranted !== false) {
-            locMgr.getLocation((locData: any) => {
-              if (locData && Number.isFinite(Number(locData.latitude)) && Number.isFinite(Number(locData.longitude))) {
-                applyDetectedCoordinates(Number(locData.latitude), Number(locData.longitude));
-              } else {
-                tryNavigatorGeolocation();
-              }
-            });
-          } else {
+    // Only use Telegram WebApp.LocationManager when actually running inside Telegram Mini App!
+    // In iPhone Safari / Chrome browser, telegram-web-app.js still defines LocationManager,
+    // whose init() callback never fires outside Telegram and blocks navigator.geolocation.
+    const tg = (window as any).Telegram?.WebApp;
+    const isRealTelegramMiniApp = Boolean(
+      tg &&
+        typeof tg.initData === 'string' &&
+        tg.initData.trim().length > 0 &&
+        tg.platform &&
+        tg.platform !== 'unknown'
+    );
+
+    if (isRealTelegramMiniApp) {
+      try {
+        const locMgr = tg.LocationManager;
+        if (locMgr && typeof locMgr.init === 'function' && typeof locMgr.getLocation === 'function') {
+          let settled = false;
+          const fallbackTimer = window.setTimeout(() => {
+            if (settled || attemptId !== gpsAttemptIdRef.current) return;
+            settled = true;
             tryNavigatorGeolocation();
-          }
-        });
-        return;
+          }, 2200);
+
+          locMgr.init(() => {
+            if (settled || attemptId !== gpsAttemptIdRef.current) return;
+            if (locMgr.isLocationAvailable && locMgr.isAccessGranted !== false) {
+              locMgr.getLocation((locData: any) => {
+                if (settled || attemptId !== gpsAttemptIdRef.current) return;
+                window.clearTimeout(fallbackTimer);
+                settled = true;
+                if (
+                  locData &&
+                  Number.isFinite(Number(locData.latitude)) &&
+                  Number.isFinite(Number(locData.longitude))
+                ) {
+                  applyDetectedCoordinates(Number(locData.latitude), Number(locData.longitude));
+                } else {
+                  tryNavigatorGeolocation();
+                }
+              });
+            } else {
+              window.clearTimeout(fallbackTimer);
+              settled = true;
+              tryNavigatorGeolocation();
+            }
+          });
+          return;
+        }
+      } catch {
+        // fall back to navigator.geolocation
       }
-    } catch {
-      // fall back to navigator.geolocation
     }
 
     tryNavigatorGeolocation();
@@ -1401,9 +1563,32 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         )}
 
                         {gpsNotice && (
-                          <p className="text-[11px] font-medium text-red-800 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
-                            {gpsNotice}
-                          </p>
+                          <div className="space-y-2">
+                            <p className="text-[11px] font-medium text-red-800 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2 leading-relaxed">
+                              {gpsNotice}
+                            </p>
+                            <div className="bg-white border border-neutral-200 rounded-xl p-2.5 space-y-1.5">
+                              <label className="text-[11px] font-bold text-neutral-700 block">
+                                Yoki xarita havolasi / koordinata kiriting:
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={manualLocationLink}
+                                  onChange={(e) => setManualLocationLink(e.target.value)}
+                                  placeholder="Google/Apple/Yandex Maps havola yoki 41.00, 71.67"
+                                  className="flex-1 min-w-0 bg-neutral-50 border border-neutral-300 rounded-lg px-2.5 py-2 text-[11px] font-medium text-neutral-900 focus:outline-none focus:border-red-600"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={handleApplyManualLocationLink}
+                                  className="bg-[#111318] hover:bg-neutral-800 text-white text-[11px] font-bold px-3 py-2 rounded-lg shrink-0 min-h-[36px] cursor-pointer"
+                                >
+                                  Saqlash
+                                </button>
+                              </div>
+                            </div>
+                          </div>
                         )}
                       </div>
 
