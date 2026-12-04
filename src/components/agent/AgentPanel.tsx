@@ -40,7 +40,8 @@ import {
   Send,
   Sliders,
   Filter,
-  Lock as LockIcon
+  Lock as LockIcon,
+  QrCode,
 } from 'lucide-react';
 import { Product, Category, Branch, Order, Client, StaffMember, PaymentRecord, SystemSettings, Territory } from '../../types';
 import {
@@ -56,7 +57,8 @@ import {
   fetchSettings,
   fetchTerritories,
 } from '../../services/api';
-import { getAutoProductImage } from '../../utils/productUtils';
+import { getAutoProductImage, getTotalStock, findProductByScannedCode, extractSearchTermFromQr } from '../../utils/productUtils';
+import { QrScannerModal } from '../common/QrScannerModal';
 
 interface AgentPanelProps {
   onSwitchToClientMode?: () => void;
@@ -159,6 +161,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ onSwitchToClientMode, on
   const [isSubmittingOrder, setIsSubmittingOrder] = useState<boolean>(false);
   const [orderSuccess, setOrderSuccess] = useState<Order | null>(null);
   const [isCartSheetOpen, setIsCartSheetOpen] = useState<boolean>(false);
+  const [isAgentQrScannerOpen, setIsAgentQrScannerOpen] = useState<boolean>(false);
 
   // Collection (Inkassatsiya) & Kassa Handover State
   const [selectedClientForPayment, setSelectedClientForPayment] = useState<Client | null>(null);
@@ -516,20 +519,41 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ onSwitchToClientMode, on
     return acc + basePrice * multiplier * item.quantity;
   }, 0);
 
-  // Filtered Products for Catalog (respects Admin category restrictions & assigned price)
+  // Filtered Products for Catalog (respects Admin visibility, positive stock, category restrictions & assigned price)
   const allowedCategories = currentAgent?.permissions?.allowedCategoryIds;
-  const filteredProducts = products.filter((p) => {
+  const disabledCategoryIds = new Set(categories.filter((c) => c.isHidden).map((c) => c.id));
+  const activeAgentProducts = products.filter(
+    (p) => !p.isHidden && !disabledCategoryIds.has(p.categoryId) && getTotalStock(p) > 0
+  );
+  const activeAgentCategories = categories.filter(
+    (c) => !c.isHidden && activeAgentProducts.some((p) => p.categoryId === c.id)
+  );
+  const filteredProducts = activeAgentProducts.filter((p) => {
     const matchAllowedCat =
       !allowedCategories || allowedCategories.length === 0 || allowedCategories.includes(p.categoryId);
     const matchCat = selectedCategory === 'all' || p.categoryId === selectedCategory;
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     const matchSearch =
       !q ||
       p.nameUz.toLowerCase().includes(q) ||
       p.sku.toLowerCase().includes(q) ||
+      (p.barcode && p.barcode.toLowerCase().includes(q)) ||
       p.tags.some((t) => t.toLowerCase().includes(q));
     return matchAllowedCat && matchCat && matchSearch;
   });
+
+  const handleAgentQrDetected = (rawCode: string) => {
+    const matched = findProductByScannedCode(rawCode, activeAgentProducts);
+    if (matched) {
+      setSelectedCategory('all');
+      setSearchQuery(matched.nameUz);
+      setSyncToastMsg(`QR topildi: ${matched.nameUz}`);
+    } else {
+      setSelectedCategory('all');
+      setSearchQuery(extractSearchTermFromQr(rawCode));
+      setSyncToastMsg('Skanerlangan kod bo‘yicha faol/qoldiqli mahsulot topilmadi');
+    }
+  };
 
   const handleStartOrderForClient = (client: Client) => {
     setSelectedClientForOrder(client);
@@ -1328,15 +1352,26 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ onSwitchToClientMode, on
             {selectedClientForOrder ? (
               <>
                 {/* Search & Category Filter */}
-                <div className="relative">
-                  <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400" />
-                  <input
-                    type="text"
-                    placeholder="Mahsulot nomi yoki bar-kod..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full bg-slate-900 text-xs font-medium text-white pl-9 pr-4 py-2.5 rounded-xl border border-slate-800 focus:outline-none focus:border-amber-400"
-                  />
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Mahsulot nomi, SKU yoki bar-kod..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="w-full bg-slate-900 text-xs font-medium text-white pl-9 pr-4 py-2.5 rounded-xl border border-slate-800 focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsAgentQrScannerOpen(true)}
+                    className="bg-slate-900 hover:bg-slate-800 text-amber-400 border border-slate-800 px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0"
+                    title="QR kod skaneri"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span>Skaner</span>
+                  </button>
                 </div>
 
                 <div className="flex gap-2 overflow-x-auto no-scrollbar py-1">
@@ -1348,9 +1383,9 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ onSwitchToClientMode, on
                         : 'bg-slate-900 text-slate-300 border border-slate-800'
                     }`}
                   >
-                    Barchasi ({products.length})
+                    Barchasi ({activeAgentProducts.length})
                   </button>
-                  {categories.map((cat) => (
+                  {activeAgentCategories.map((cat) => (
                     <button
                       key={cat.id}
                       onClick={() => setSelectedCategory(cat.id)}
@@ -2332,6 +2367,14 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ onSwitchToClientMode, on
           onClose={() => setSelectedNakladnoyOrder(null)}
         />
       )}
+
+      <QrScannerModal
+        open={isAgentQrScannerOpen}
+        onClose={() => setIsAgentQrScannerOpen(false)}
+        onDetected={handleAgentQrDetected}
+        title="Mahsulot QR / Shtrix-kod Skaneri"
+        subtitle="Mahsulot QR kodi yoki shtrix-kodini kameraga qarating"
+      />
     </div>
   );
 };

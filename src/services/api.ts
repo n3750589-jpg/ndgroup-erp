@@ -122,7 +122,14 @@ async function apiFetch(url: string, options: RequestInit = {}): Promise<Respons
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+    const rawMsg = data?.message ?? data?.error;
+    const msg =
+      typeof rawMsg === 'string'
+        ? rawMsg
+        : rawMsg && typeof rawMsg === 'object'
+        ? rawMsg.message || rawMsg.error || JSON.stringify(rawMsg)
+        : `HTTP ${res.status}`;
+    throw new Error(msg || `HTTP ${res.status}`);
   }
   return data as T;
 }
@@ -187,6 +194,25 @@ export async function fetchCategories(): Promise<Category[]> {
   return parseJsonOrThrow(res);
 }
 
+export async function updateCategory(id: string, categoryData: Partial<Category>): Promise<Category> {
+  const res = await apiFetch(`/api/categories/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(categoryData),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function bulkUpdateCategoryVisibility(
+  categoryIds: string[],
+  isHidden: boolean
+): Promise<{ success: boolean; updatedCount: number; categories: Category[] }> {
+  const res = await apiFetch('/api/categories/bulk-visibility', {
+    method: 'POST',
+    body: JSON.stringify({ categoryIds, isHidden }),
+  });
+  return parseJsonOrThrow(res);
+}
+
 export async function fetchProducts(params?: { category?: string; search?: string }): Promise<Product[]> {
   const query = new URLSearchParams();
   if (params?.category) query.append('category', params.category);
@@ -207,6 +233,17 @@ export async function updateProduct(id: string, productData: Partial<Product>): 
   const res = await apiFetch(`/api/products/${id}`, {
     method: 'PUT',
     body: JSON.stringify(productData),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function bulkUpdateProductVisibility(
+  productIds: string[],
+  isHidden: boolean
+): Promise<{ success: boolean; updatedCount: number; products: Product[] }> {
+  const res = await apiFetch('/api/products/bulk-visibility', {
+    method: 'POST',
+    body: JSON.stringify({ productIds, isHidden }),
   });
   return parseJsonOrThrow(res);
 }

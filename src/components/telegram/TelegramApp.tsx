@@ -27,12 +27,20 @@ import {
   Send,
   Building2,
   Film,
+  QrCode,
 } from 'lucide-react';
 import { Product, Category, Branch, Order, PaymentMethod, SystemSettings, Promotion, PartnerBrand } from '../../types';
 import { getStoreSettings, subscribeStoreSettings, StoreSettings } from '../../utils/storeSettings';
-import { getAutoProductImage, isProductInStock, getTotalStock } from '../../utils/productUtils';
+import {
+  getAutoProductImage,
+  isProductInStock,
+  getTotalStock,
+  extractSearchTermFromQr,
+  findProductByScannedCode,
+} from '../../utils/productUtils';
 import { PartnerBrandsCarousel } from './PartnerBrandsCarousel';
 import { GuideVideoModal } from './GuideVideoModal';
+import { QrScannerModal } from '../common/QrScannerModal';
 import {
   fetchProducts,
   fetchCategories,
@@ -89,6 +97,8 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   const [selectedBranch, setSelectedBranch] = useState<Branch | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [isQrScannerOpen, setIsQrScannerOpen] = useState<boolean>(false);
+  const [scanFeedback, setScanFeedback] = useState<string | null>(null);
   const [isLoadingCatalog, setIsLoadingCatalog] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -378,7 +388,58 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     }
   };
 
-  const filteredProducts = products.filter((p) => {
+  const disabledCategoryIds = new Set(
+    categories.filter((c) => Boolean(c.isHidden)).map((c) => c.id)
+  );
+
+  // Clients strictly see only active, non-hidden products whose category is active and stock > 0
+  const availableProducts = products.filter((p) => {
+    if (p.isHidden) return false;
+    if (p.categoryId && disabledCategoryIds.has(p.categoryId)) return false;
+    return isProductInStock(p, selectedBranch?.id);
+  });
+
+  const visibleCategories = categories.filter(
+    (c) => !c.isHidden && availableProducts.some((p) => p.categoryId === c.id)
+  );
+
+  useEffect(() => {
+    if (selectedCategory !== 'all' && !visibleCategories.some((c) => c.id === selectedCategory)) {
+      setSelectedCategory('all');
+    }
+  }, [selectedCategory, visibleCategories.length]);
+
+  const handleQrCodeDetected = (rawCode: string) => {
+    setScanFeedback(null);
+    const term = extractSearchTermFromQr(rawCode);
+    const matchedAvailable = findProductByScannedCode(rawCode, availableProducts);
+    if (matchedAvailable) {
+      setSelectedCategory('all');
+      setSearchQuery(matchedAvailable.nameUz);
+      setSelectedProductModal(matchedAvailable);
+      setModalSize(matchedAvailable.sizes && matchedAvailable.sizes.length > 0 ? matchedAvailable.sizes[0] : '');
+      setModalColor(matchedAvailable.colors && matchedAvailable.colors.length > 0 ? matchedAvailable.colors[0] : '');
+      return;
+    }
+
+    const matchedUnavailable = findProductByScannedCode(rawCode, products);
+    if (matchedUnavailable) {
+      setSelectedCategory('all');
+      setSearchQuery('');
+      setScanFeedback(
+        `"${matchedUnavailable.nameUz}" mahsulotining qoldig'i tugagan yoki vaqtincha o'chirilgan.`
+      );
+      return;
+    }
+
+    setSelectedCategory('all');
+    setSearchQuery(term);
+    if (term) {
+      setScanFeedback(`"${term}" kodi bo'yicha omborda mavjud mahsulot topilmadi.`);
+    }
+  };
+
+  const filteredProducts = availableProducts.filter((p) => {
     const matchCat = selectedCategory === 'all' || p.categoryId === selectedCategory;
     const q = searchQuery.toLowerCase().trim();
     const matchSearch =
@@ -386,7 +447,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       p.nameUz.toLowerCase().includes(q) ||
       (p.nameRu && p.nameRu.toLowerCase().includes(q)) ||
       (p.sku && p.sku.toLowerCase().includes(q)) ||
-      (p.barcode && p.barcode.toLowerCase().includes(q));
+      (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+      (p.brand && p.brand.toLowerCase().includes(q)) ||
+      (p.salesDocId && p.salesDocId.toLowerCase().includes(q)) ||
+      (p.salesDocCode1C && p.salesDocCode1C.toLowerCase().includes(q));
     return matchCat && matchSearch;
   });
 
@@ -887,27 +951,63 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     </span>
                   </div>
 
-                  <div className="relative flex items-center">
-                    <Search className="w-4 h-4 absolute left-3.5 text-neutral-400 pointer-events-none" />
-                    <input
-                      type="text"
-                      placeholder="Mahsulot nomi yoki shtrix-kod..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full min-h-[44px] bg-white text-xs font-medium text-neutral-900 pl-9 pr-9 py-2 rounded-xl border border-neutral-200 focus:outline-none focus:border-red-600 transition-colors"
-                    />
-                    {searchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchQuery('')}
-                        className="absolute right-2 p-1.5 text-neutral-400 hover:text-neutral-800 rounded-lg"
-                        aria-label="Qidiruvni tozalash"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                  <div className="relative flex items-center gap-1.5">
+                    <div className="relative flex-1 flex items-center">
+                      <Search className="w-4 h-4 absolute left-3.5 text-neutral-400 pointer-events-none" />
+                      <input
+                        type="text"
+                        placeholder="Mahsulot nomi, shtrix-kod yoki QR..."
+                        value={searchQuery}
+                        onChange={(e) => {
+                          setSearchQuery(e.target.value);
+                          if (scanFeedback) setScanFeedback(null);
+                        }}
+                        className="w-full min-h-[44px] bg-white text-xs font-medium text-neutral-900 pl-9 pr-9 py-2 rounded-xl border border-neutral-200 focus:outline-none focus:border-red-600 transition-colors"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setScanFeedback(null);
+                          }}
+                          className="absolute right-2 p-1.5 text-neutral-400 hover:text-neutral-800 rounded-lg cursor-pointer"
+                          aria-label="Qidiruvni tozalash"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <motion.button
+                      whileTap={{ scale: 0.94 }}
+                      type="button"
+                      onClick={() => setIsQrScannerOpen(true)}
+                      className="min-h-[44px] min-w-[44px] px-3 bg-[#111318] hover:bg-red-600 text-white rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-colors shrink-0 cursor-pointer shadow-xs"
+                      title="QR kod / shtrix-kodni skanerlash"
+                      aria-label="QR kod skanerlash"
+                    >
+                      <QrCode className="w-4 h-4" />
+                      <span className="hidden xs:inline">QR</span>
+                    </motion.button>
                   </div>
                 </div>
+
+                {scanFeedback && (
+                  <div className="bg-amber-50 border border-amber-200 text-amber-900 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span className="truncate">{scanFeedback}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setScanFeedback(null)}
+                      className="p-1 text-amber-700 hover:text-amber-950 shrink-0 cursor-pointer"
+                      aria-label="Yopish"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
 
                 {/* Animated Category Filter Strip */}
                 <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-1">
@@ -926,10 +1026,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         className="absolute inset-0 bg-red-600 rounded-xl shadow-sm shadow-red-600/20"
                       />
                     )}
-                    <span className="relative z-10 tabular-nums">Barchasi ({products.length})</span>
+                    <span className="relative z-10 tabular-nums">Barchasi ({availableProducts.length})</span>
                   </button>
 
-                  {categories.map((c) => {
+                  {visibleCategories.map((c) => {
                     const active = selectedCategory === c.id;
                     return (
                       <button
@@ -980,14 +1080,14 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                   <div className="bg-white border border-neutral-200 rounded-2xl p-10 text-center space-y-2.5">
                     <Package className="w-10 h-10 text-neutral-300 mx-auto" />
                     <p className="font-bold text-neutral-900 text-sm">
-                      {products.length === 0
-                        ? "Hozircha katalogda mahsulotlar mavjud emas"
+                      {availableProducts.length === 0
+                        ? "Hozircha sotuvda mavjud mahsulotlar yo'q"
                         : "Qidiruv bo'yicha mahsulot topilmadi"}
                     </p>
                     <p className="text-xs text-neutral-500 max-w-sm mx-auto">
-                      {products.length === 0
-                        ? "Mahsulotlar SalesDoctor bazasidan sinxronlangandan so'ng bu yerda ko'rinadi."
-                        : "Boshqa kalit so'z yoki kategoriya tanlab ko'ring."}
+                      {availableProducts.length === 0
+                        ? "Omborda qoldig'i bor faol mahsulotlar paydo bo'lishi bilan shu yerda ko'rinadi."
+                        : "Boshqa kalit so'z, kategoriya yoki QR skanerdan foydalaning."}
                     </p>
                   </div>
                 ) : (
@@ -1592,7 +1692,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     <div className="min-w-0">
                       <h2 className="text-xs font-extrabold text-white truncate">AI Maslahatchi</h2>
                       <p className="text-[11px] text-neutral-400 truncate tabular-nums">
-                        Real ombor bazasi · {products.length} ta mahsulot
+                        Real ombor bazasi · {availableProducts.length} ta sotuvdagi mahsulot
                       </p>
                     </div>
                   </div>
@@ -2143,6 +2243,15 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
         open={isGuideModalOpen}
         hasCustomVideo={hasGuideVideo}
         onClose={() => setIsGuideModalOpen(false)}
+      />
+
+      {/* Camera QR & Barcode Scanner Modal */}
+      <QrScannerModal
+        open={isQrScannerOpen}
+        onClose={() => setIsQrScannerOpen(false)}
+        onDetected={handleQrCodeDetected}
+        title="Mahsulot QR Skaneri"
+        subtitle="Mahsulot QR kodini skanerlang — katalogdan darhol topamiz"
       />
     </div>
   );

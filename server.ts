@@ -1049,6 +1049,39 @@ function getSafeSalesDocStatus(): SalesDocConfigStatus {
   };
 }
 
+function formatSalesDocErrorMessage(raw: any, fallback: string): string {
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw === 'string') return raw.trim() || fallback;
+  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
+  if (Array.isArray(raw)) {
+    const parts = raw.map((item) => formatSalesDocErrorMessage(item, '')).filter(Boolean);
+    return parts.join('; ') || fallback;
+  }
+  if (typeof raw === 'object') {
+    const direct =
+      raw.message ??
+      raw.error ??
+      raw.text ??
+      raw.description ??
+      raw.detail ??
+      raw.msg ??
+      raw.reason;
+    if (direct !== undefined && direct !== raw) {
+      const extracted = formatSalesDocErrorMessage(direct, '');
+      if (extracted) {
+        return raw.code !== undefined ? `[${raw.code}] ${extracted}` : extracted;
+      }
+    }
+    try {
+      const serialized = JSON.stringify(raw);
+      if (serialized && serialized !== '{}') return serialized;
+    } catch {
+      // fall through
+    }
+  }
+  return fallback;
+}
+
 async function salesDocLogin(baseUrl: string, login: string, password: string): Promise<{ userId: string; token: string }> {
   const endpoint = `${baseUrl}/api/v2`;
   const res = await fetch(endpoint, {
@@ -1067,7 +1100,9 @@ async function salesDocLogin(baseUrl: string, login: string, password: string): 
 
   const json: any = await res.json();
   if (!json?.status || !json?.result?.token) {
-    throw new Error(json?.error || json?.message || 'SalesDoctor login yoki parol noto‘g‘ri.');
+    throw new Error(
+      formatSalesDocErrorMessage(json?.error ?? json?.message, 'SalesDoctor login yoki parol noto‘g‘ri.')
+    );
   }
 
   return {
@@ -1125,7 +1160,10 @@ async function salesDocCall(
 
   const json: any = await res.json();
   if (json?.status === false) {
-    const errMsg = String(json?.error || json?.message || `SalesDoctor ${method} xatosi`);
+    const errMsg = formatSalesDocErrorMessage(
+      json?.error ?? json?.message,
+      `SalesDoctor ${method} xatosi`
+    );
     if (retryOnAuth && /token|auth|login|unauthoriz/i.test(errMsg)) {
       salesDocState.token = '';
       return salesDocCall(method, params, data, false);
@@ -1412,7 +1450,10 @@ async function trySalesDocRpcPhoto(
     } catch {
       return null;
     }
-    if (json?.status === false && /token|auth|login|unauthoriz/i.test(String(json?.error || json?.message || ''))) {
+    if (
+      json?.status === false &&
+      /token|auth|login|unauthoriz/i.test(formatSalesDocErrorMessage(json?.error ?? json?.message, ''))
+    ) {
       salesDocState.token = '';
       if (await ensureSalesDocSessionToken()) {
         res = await execCall();
@@ -1690,18 +1731,26 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
       if (b.CS_id) brandMap.set(`cs:${b.CS_id}`, b);
     });
 
+    const existingHiddenCategoryIds = new Set(
+      categories.filter((c) => Boolean(c.isHidden)).map((c) => c.id)
+    );
+
     const activeCategories: Category[] = sdCategories
       .filter((c: any) => c.active !== 'N')
-      .map((c: any) => ({
-        id: `sd_cat_${c.SD_id}`,
-        nameUz: c.name || 'Kategoriyasiz',
-        nameRu: c.name || 'Без категории',
-        nameEn: c.name || 'Uncategorized',
-        icon: 'Package',
-        slug: String(c.SD_id),
-        salesDocId: String(c.SD_id),
-        salesDocCode1C: c.code_1C ? String(c.code_1C) : undefined,
-      }));
+      .map((c: any) => {
+        const catId = `sd_cat_${c.SD_id}`;
+        return {
+          id: catId,
+          nameUz: c.name || 'Kategoriyasiz',
+          nameRu: c.name || 'Без категории',
+          nameEn: c.name || 'Uncategorized',
+          icon: 'Package',
+          slug: String(c.SD_id),
+          isHidden: existingHiddenCategoryIds.has(catId),
+          salesDocId: String(c.SD_id),
+          salesDocCode1C: c.code_1C ? String(c.code_1C) : undefined,
+        };
+      });
 
     // Update available price types
     const activeSdPriceTypes = sdPriceTypes.filter((pt: any) => pt.active !== 'N');
@@ -1801,8 +1850,11 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
             pricesByProductCode1C.get(prod1C)![`sd_${ptSdId}`] = numericPrice;
           }
         });
-      } catch (priceErr) {
-        console.warn(`SalesDoctor getPrice failed for priceType ${ptSdId}:`, priceErr);
+      } catch (priceErr: any) {
+        console.warn(
+          `SalesDoctor getPrice warning for priceType ${ptSdId}:`,
+          priceErr?.message || formatSalesDocErrorMessage(priceErr, 'unknown')
+        );
       }
     }
 
@@ -1822,58 +1874,91 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
           stockMapBySdId.get(prodSdId)![whBranchId] = Number(sp.quantity) || 0;
         });
       });
-    } catch (stockErr) {
-      console.warn('SalesDoctor getStock warning:', stockErr);
+    } catch (stockErr: any) {
+      console.warn(
+        'SalesDoctor getStock warning:',
+        stockErr?.message || formatSalesDocErrorMessage(stockErr, 'unknown')
+      );
     }
 
     // 5. Clients & Territories (optional non-fatal if account restricts them)
     let syncedClients: Client[] = clients;
-    let clientCount = 0;
+    let clientCount = clients.length;
     try {
-      const sdClients = await salesDocPaginatedFetch('getClient', 'client');
-      syncedClients = sdClients
-        .filter((c: any) => c.active !== 'N')
-        .map((c: any) => ({
-          id: `sd_cli_${c.SD_id}`,
-          companyName: c.firmName || c.name || `Do'kon #${c.SD_id}`,
-          inn: c.inn ? String(c.inn) : '',
-          contactName: c.name || c.firmName || '',
-          phone: c.tel || '',
-          address: [c.address, c.waymark].filter(Boolean).join(' • '),
-          lat: c.lat ? Number(c.lat) : undefined,
-          lng: c.lon ? Number(c.lon) : undefined,
-          assignedAgentName: '',
-          creditLimit: 0,
-          currentDebt: 0,
-          status: 'active' as const,
-          territoryId: c.territory?.city?.SD_id ? `sd_city_${c.territory.city.SD_id}` : undefined,
-          salesDocId: String(c.SD_id),
-          salesDocCode1C: c.code_1C ? String(c.code_1C) : undefined,
-        }));
-      clientCount = syncedClients.length;
-    } catch (cliErr) {
-      console.warn('SalesDoctor getClient warning:', cliErr);
+      let sdClients: any[] = [];
+      try {
+        sdClients = await salesDocPaginatedFetch('getClient', 'client');
+      } catch {
+        const cliFallback = await salesDocCall('getClient');
+        const resObj = cliFallback?.result;
+        sdClients = Array.isArray(resObj)
+          ? resObj
+          : Array.isArray(resObj?.client)
+          ? resObj.client
+          : [];
+      }
+      if (sdClients.length > 0) {
+        syncedClients = sdClients
+          .filter((c: any) => c.active !== 'N')
+          .map((c: any) => ({
+            id: `sd_cli_${c.SD_id}`,
+            companyName: c.firmName || c.name || `Do'kon #${c.SD_id}`,
+            inn: c.inn ? String(c.inn) : '',
+            contactName: c.name || c.firmName || '',
+            phone: c.tel || '',
+            address: [c.address, c.waymark].filter(Boolean).join(' • '),
+            lat: c.lat ? Number(c.lat) : undefined,
+            lng: c.lon ? Number(c.lon) : undefined,
+            assignedAgentName: '',
+            creditLimit: 0,
+            currentDebt: 0,
+            status: 'active' as const,
+            territoryId: c.territory?.city?.SD_id ? `sd_city_${c.territory.city.SD_id}` : undefined,
+            salesDocId: String(c.SD_id),
+            salesDocCode1C: c.code_1C ? String(c.code_1C) : undefined,
+          }));
+        clientCount = syncedClients.length;
+      }
+    } catch (cliErr: any) {
+      console.info(
+        'SalesDoctor getClient skipped (optional/restricted):',
+        cliErr?.message || formatSalesDocErrorMessage(cliErr, 'unavailable')
+      );
     }
 
     let syncedTerritories: Territory[] = territories;
-    let territoryCount = 0;
+    let territoryCount = territories.length;
     try {
-      const terJson = await salesDocCall('getTerritory', { limit: 500, page: 1 });
+      let terJson: any;
+      try {
+        terJson = await salesDocCall('getTerritory');
+      } catch {
+        terJson = await salesDocCall('getTerritory', { limit: 500, page: 1 });
+      }
       const regions: any[] = Array.isArray(terJson?.result?.region) ? terJson.result.region : [];
-      const cities: any[] = Array.isArray(terJson?.result?.city) ? terJson.result.city : [];
-      syncedTerritories = [
-        ...cities.filter((c) => c.active !== 'N').map((c) => ({
-          id: `sd_city_${c.SD_id}`,
-          name: c.name || `Hudud #${c.SD_id}`,
-          code: String(c.SD_id),
-          description: regions.find((r) => String(r.SD_id) === String(c.region?.SD_id))?.name || '',
-          active: true,
-          salesDocId: String(c.SD_id),
-        })),
-      ];
-      territoryCount = syncedTerritories.length;
-    } catch (terErr) {
-      console.warn('SalesDoctor getTerritory warning:', terErr);
+      const cities: any[] = Array.isArray(terJson?.result?.city)
+        ? terJson.result.city
+        : Array.isArray(terJson?.result)
+        ? terJson.result
+        : [];
+      if (cities.length > 0) {
+        syncedTerritories = cities
+          .filter((c) => c.active !== 'N')
+          .map((c) => ({
+            id: `sd_city_${c.SD_id}`,
+            name: c.name || `Hudud #${c.SD_id}`,
+            code: String(c.SD_id),
+            description: regions.find((r) => String(r.SD_id) === String(c.region?.SD_id))?.name || '',
+            active: true,
+            salesDocId: String(c.SD_id),
+          }));
+        territoryCount = syncedTerritories.length;
+      }
+    } catch (terErr: any) {
+      console.info(
+        'SalesDoctor getTerritory skipped (optional/restricted):',
+        terErr?.message || formatSalesDocErrorMessage(terErr, 'unavailable')
+      );
     }
 
     // Build final real products list
@@ -1882,9 +1967,13 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
     const defaultClientKey = salesDocState.priceTypeId ? `sd_${salesDocState.priceTypeId}` : '';
 
     const existingCustomImagesById = new Map<string, string>();
+    const existingHiddenProductIds = new Set<string>();
     for (const oldProd of products) {
       if (oldProd.image && oldProd.image.startsWith('data:image/')) {
         existingCustomImagesById.set(oldProd.id, oldProd.image);
+      }
+      if (oldProd.isHidden) {
+        existingHiddenProductIds.add(oldProd.id);
       }
     }
 
@@ -1938,6 +2027,7 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
           image: sdBuiltImage || preservedManualImage,
           description: p.description_uz || p.description_ru || p.description || '',
           expiryDays: 0,
+          isHidden: existingHiddenProductIds.has(prodId),
           stockByBranch: stockObj,
           minStockAlert: 10,
           tags: [],
@@ -2434,20 +2524,46 @@ app.get('/api/branches', requireTelegramOrAdmin, (_req, res) => {
   res.json(branches);
 });
 
-app.get('/api/categories', requireTelegramOrAdmin, (_req, res) => {
-  res.json(categories);
+function getDisabledCategoryIdSet(): Set<string> {
+  return new Set(categories.filter((c) => Boolean(c.isHidden)).map((c) => c.id));
+}
+
+function hasAnyPositiveStock(p: Product): boolean {
+  const vals = Object.values(p.stockByBranch || {});
+  return vals.some((v) => Number(v) > 0);
+}
+
+function isProductVisibleToClients(p: Product, disabledCatIds: Set<string>): boolean {
+  if (p.isHidden) return false;
+  if (p.categoryId && disabledCatIds.has(p.categoryId)) return false;
+  return hasAnyPositiveStock(p);
+}
+
+app.get('/api/categories', requireTelegramOrAdmin, (req, res) => {
+  const isAdmin = Boolean((req as any).adminSession);
+  if (isAdmin) {
+    return res.json(categories);
+  }
+  const disabledCatIds = getDisabledCategoryIdSet();
+  const visibleProds = products.filter((p) => isProductVisibleToClients(p, disabledCatIds));
+  const activeCatWithStock = new Set(visibleProds.map((p) => p.categoryId).filter(Boolean));
+  res.json(categories.filter((c) => !c.isHidden && activeCatWithStock.has(c.id)));
 });
 
 app.get('/api/products', requireTelegramOrAdmin, (req, res) => {
   const { category, search } = req.query;
-  let result = [...products];
+  const isAdmin = Boolean((req as any).adminSession);
+  const disabledCatIds = getDisabledCategoryIdSet();
+  let result = isAdmin
+    ? [...products]
+    : products.filter((p) => isProductVisibleToClients(p, disabledCatIds));
 
   if (category && category !== 'all') {
     result = result.filter((p) => p.categoryId === category);
   }
 
   if (search && typeof search === 'string') {
-    const q = search.toLowerCase();
+    const q = search.toLowerCase().trim();
     result = result.filter(
       (p) =>
         p.nameUz.toLowerCase().includes(q) ||
@@ -2455,6 +2571,9 @@ app.get('/api/products', requireTelegramOrAdmin, (req, res) => {
         p.nameEn.toLowerCase().includes(q) ||
         p.barcode.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        (p.salesDocId && p.salesDocId.toLowerCase().includes(q)) ||
+        (p.salesDocCode1C && p.salesDocCode1C.toLowerCase().includes(q)) ||
         p.brand.toLowerCase().includes(q) ||
         p.tags.some((t) => t.toLowerCase().includes(q))
     );
@@ -2521,6 +2640,31 @@ app.post('/api/orders', requireTelegramOrAdmin, async (req, res) => {
   const branchObj = branches.find((b) => b.id === o.branchId) || branches[0];
   const branchId = branchObj?.id || o.branchId || 'main';
   const branchName = branchObj?.name || 'Asosiy ombor';
+  const isAdmin = Boolean((req as any).adminSession);
+  const disabledCatIds = getDisabledCategoryIdSet();
+
+  if (!isAdmin) {
+    for (const it of requestedItems) {
+      const prod = products.find((p) => p.id === it.productId);
+      if (!prod) continue;
+      if (prod.isHidden || (prod.categoryId && disabledCatIds.has(prod.categoryId))) {
+        return res.status(400).json({
+          error: 'PRODUCT_DISABLED',
+          message: `"${prod.nameUz}" mahsuloti yoki uning kategoriyasi vaqtincha o'chirilgan.`,
+        });
+      }
+      const stockInBranch =
+        prod.stockByBranch && prod.stockByBranch[branchId] !== undefined
+          ? Number(prod.stockByBranch[branchId]) || 0
+          : Object.values(prod.stockByBranch || {}).reduce((sum, v) => sum + (Number(v) || 0), 0);
+      if (stockInBranch <= 0) {
+        return res.status(400).json({
+          error: 'OUT_OF_STOCK',
+          message: `"${prod.nameUz}" mahsulotining ombordagi qoldig'i tugagan.`,
+        });
+      }
+    }
+  }
 
   // Authoritative server-side line calculation using synced catalog prices when product exists
   const verifiedItems = requestedItems.map((it: any) => {
@@ -2701,16 +2845,19 @@ app.post('/api/client/ai-consultant', requireTelegramOrAdmin, async (req, res) =
     });
   }
 
-  if (products.length === 0) {
+  const disabledCatIds = getDisabledCategoryIdSet();
+  const activeClientProducts = products.filter((p) => isProductVisibleToClients(p, disabledCatIds));
+
+  if (activeClientProducts.length === 0) {
     return res.json({
-      text: "Hozircha katalogda mahsulotlar yuklanmagan. Administrator SalesDoctor bazasini sinxronlagandan so'ng sizga aniq maslahat bera olaman.",
+      text: "Hozircha sotuvda mavjud mahsulotlar qolmagan yoki katalog yangilanmoqda. Keyinroq qayta tekshiring.",
       recommendedProducts: [],
     });
   }
 
   try {
     const ai = getGeminiClient();
-    const categoryNameMap = new Map(categories.map((c) => [c.id, c.nameUz]));
+    const categoryNameMap = new Map(categories.filter((c) => !c.isHidden).map((c) => [c.id, c.nameUz]));
     const activeBranch = branches.find((b) => b.id === branchId) || branches[0];
 
     const tokens = rawMessage
@@ -2718,19 +2865,21 @@ app.post('/api/client/ai-consultant', requireTelegramOrAdmin, async (req, res) =
       .split(/[\s,.;!?]+/)
       .filter((t) => t.length >= 2);
 
-    const scored = products.map((p) => {
-      const catName = categoryNameMap.get(p.categoryId) || '';
-      const branchStock = activeBranch
-        ? Number(p.stockByBranch?.[activeBranch.id] ?? 0)
-        : Object.values(p.stockByBranch || {}).reduce((a, b) => a + Number(b || 0), 0);
-      const haystack = `${p.nameUz} ${p.brand} ${catName} ${p.sku}`.toLowerCase();
-      let score = branchStock > 0 ? 5 : 0;
-      if (Number(p.price) > 0) score += 2;
-      for (const tok of tokens) {
-        if (haystack.includes(tok)) score += 25;
-      }
-      return { p, catName, branchStock, score };
-    });
+    const scored = activeClientProducts
+      .map((p) => {
+        const catName = categoryNameMap.get(p.categoryId) || '';
+        const branchStock = activeBranch
+          ? Number(p.stockByBranch?.[activeBranch.id] ?? 0)
+          : Object.values(p.stockByBranch || {}).reduce((a, b) => a + Number(b || 0), 0);
+        const haystack = `${p.nameUz} ${p.brand} ${catName} ${p.sku}`.toLowerCase();
+        let score = branchStock > 0 ? 5 : 0;
+        if (Number(p.price) > 0) score += 2;
+        for (const tok of tokens) {
+          if (haystack.includes(tok)) score += 25;
+        }
+        return { p, catName, branchStock, score };
+      })
+      .filter((x) => x.branchStock > 0);
 
     scored.sort((a, b) => b.score - a.score || b.branchStock - a.branchStock);
 
@@ -2944,6 +3093,7 @@ app.post('/api/products', requireAdminAuth, (req, res) => {
     sizes: pData.sizes || [],
     colors: pData.colors || [],
     expiryDays: Number(pData.expiryDays) || 0,
+    isHidden: Boolean(pData.isHidden),
     stockByBranch: pData.stockByBranch || {},
     minStockAlert: Number(pData.minStockAlert) || 10,
     tags: pData.tags || [],
@@ -2968,6 +3118,77 @@ app.put('/api/products/:id', requireAdminAuth, (req, res) => {
   addAuditLog('UPDATE_PRODUCT', 'Inventory', `Mahsulot tahrirlandi: ${products[index].nameUz}`);
   saveCatalogCache();
   res.json(products[index]);
+});
+
+app.post('/api/products/bulk-visibility', requireAdminAuth, (req, res) => {
+  const productIds = Array.isArray(req.body?.productIds)
+    ? req.body.productIds.map((id: any) => String(id))
+    : [];
+  const isHidden = Boolean(req.body?.isHidden);
+  if (productIds.length === 0) {
+    return res.status(400).json({ error: "Kamida 1 ta mahsulot tanlanishi shart." });
+  }
+  const targetSet = new Set(productIds);
+  let updatedCount = 0;
+  products.forEach((p) => {
+    if (targetSet.has(p.id)) {
+      p.isHidden = isHidden;
+      updatedCount++;
+    }
+  });
+  addAuditLog(
+    'BULK_PRODUCT_VISIBILITY',
+    'Inventory',
+    `${updatedCount} ta mahsulot ${isHidden ? "vaqtincha o'chirildi" : 'qayta yoqildi'}`
+  );
+  saveCatalogCache();
+  res.json({ success: true, updatedCount, products });
+});
+
+app.put('/api/categories/:id', requireAdminAuth, (req, res) => {
+  const { id } = req.params;
+  const idx = categories.findIndex((c) => c.id === id);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Kategoriya topilmadi' });
+  }
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  categories[idx] = {
+    ...categories[idx],
+    ...(typeof body.nameUz === 'string' && body.nameUz.trim() ? { nameUz: body.nameUz.trim() } : {}),
+    ...(typeof body.isHidden === 'boolean' ? { isHidden: body.isHidden } : {}),
+  };
+  addAuditLog(
+    'UPDATE_CATEGORY',
+    'Inventory',
+    `Kategoriya holati yangilandi: ${categories[idx].nameUz} (${categories[idx].isHidden ? "O'chirilgan" : 'Faol'})`
+  );
+  saveCatalogCache();
+  res.json(categories[idx]);
+});
+
+app.post('/api/categories/bulk-visibility', requireAdminAuth, (req, res) => {
+  const categoryIds = Array.isArray(req.body?.categoryIds)
+    ? req.body.categoryIds.map((id: any) => String(id))
+    : [];
+  const isHidden = Boolean(req.body?.isHidden);
+  if (categoryIds.length === 0) {
+    return res.status(400).json({ error: "Kamida 1 ta kategoriya tanlanishi shart." });
+  }
+  const targetSet = new Set(categoryIds);
+  let updatedCount = 0;
+  categories.forEach((c) => {
+    if (targetSet.has(c.id)) {
+      c.isHidden = isHidden;
+      updatedCount++;
+    }
+  });
+  addAuditLog(
+    'BULK_CATEGORY_VISIBILITY',
+    'Inventory',
+    `${updatedCount} ta kategoriya ${isHidden ? "vaqtincha o'chirildi" : 'qayta yoqildi'}`
+  );
+  saveCatalogCache();
+  res.json({ success: true, updatedCount, categories });
 });
 
 app.put('/api/settings', requireAdminAuth, (req, res) => {

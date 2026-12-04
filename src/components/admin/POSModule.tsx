@@ -12,11 +12,13 @@ import {
   X,
   User,
   Package,
+  QrCode,
 } from 'lucide-react';
 import { Product, POSReceipt, PaymentMethod } from '../../types';
 import { fetchProducts, posCheckout } from '../../services/api';
 import { getStoreSettings } from '../../utils/storeSettings';
-import { getAutoProductImage } from '../../utils/productUtils';
+import { getAutoProductImage, findProductByScannedCode, getTotalStock } from '../../utils/productUtils';
+import { QrScannerModal } from '../common/QrScannerModal';
 
 export const POSModule: React.FC = () => {
   const storeName = getStoreSettings().storeName;
@@ -29,6 +31,7 @@ export const POSModule: React.FC = () => {
   const [cashReceived, setCashReceived] = useState<number>(100000);
   const [lastReceipt, setLastReceipt] = useState<POSReceipt | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+  const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -38,13 +41,24 @@ export const POSModule: React.FC = () => {
   const handleBarcodeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setBarcodeError(null);
-    if (!barcodeInput) return;
-    const matched = products.find((p) => p.barcode === barcodeInput || p.sku.toLowerCase() === barcodeInput.toLowerCase());
+    if (!barcodeInput.trim()) return;
+    const matched = findProductByScannedCode(barcodeInput, products);
     if (matched) {
       addToCart(matched);
       setBarcodeInput('');
     } else {
-      setBarcodeError(`Shtrix-kod (${barcodeInput}) bo'yicha mahsulot topilmadi!`);
+      setBarcodeError(`Kod (${barcodeInput}) bo'yicha mahsulot topilmadi!`);
+    }
+  };
+
+  const handleQrDetected = (rawCode: string) => {
+    setBarcodeError(null);
+    const matched = findProductByScannedCode(rawCode, products);
+    if (matched) {
+      addToCart(matched);
+      setBarcodeInput('');
+    } else {
+      setBarcodeError(`QR kod (${rawCode}) bo'yicha mahsulot topilmadi!`);
     }
   };
 
@@ -104,8 +118,14 @@ export const POSModule: React.FC = () => {
     setCart([]);
   };
 
-  const filteredProducts = products.filter((p) =>
-    searchQuery ? p.nameUz.toLowerCase().includes(searchQuery.toLowerCase()) : true
+  const visibleProducts = products.filter((p) => !p.isHidden && getTotalStock(p) > 0);
+
+  const filteredProducts = visibleProducts.filter((p) =>
+    searchQuery
+      ? p.nameUz.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (p.barcode && p.barcode.toLowerCase().includes(searchQuery.toLowerCase())) ||
+        p.sku.toLowerCase().includes(searchQuery.toLowerCase())
+      : true
   );
 
   return (
@@ -125,6 +145,15 @@ export const POSModule: React.FC = () => {
               autoFocus
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setIsQrScannerOpen(true)}
+            className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 font-bold px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-1.5"
+            title="Kamera orqali QR skanerlash"
+          >
+            <QrCode className="w-4 h-4" />
+            <span>QR Kamera</span>
+          </button>
           <button
             type="submit"
             className="bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold px-4 py-2.5 rounded-xl text-xs shadow-md shadow-sky-500/20"
@@ -335,6 +364,14 @@ export const POSModule: React.FC = () => {
           </div>
         </div>
       )}
+
+      <QrScannerModal
+        open={isQrScannerOpen}
+        onClose={() => setIsQrScannerOpen(false)}
+        onDetected={handleQrDetected}
+        title="POS QR / Shtrix-kod Skaneri"
+        subtitle="Mahsulot QR kodini skanerlab kassaga darhol qo'shing"
+      />
     </div>
   );
 };

@@ -28,6 +28,7 @@ export interface Category {
   nameEn: string;
   icon: string;
   slug: string;
+  isHidden?: boolean;
   salesDocId?: string;
   salesDocCode1C?: string;
 }
@@ -71,6 +72,7 @@ export interface Product {
   expiryDays: number;
   isPopular?: boolean;
   isPromotional?: boolean;
+  isHidden?: boolean;
   stockByBranch: Record<string, number>;
   minStockAlert: number;
   tags: string[];
