@@ -3,12 +3,22 @@
  * Ensures printing works 100% reliably in preview containers, modals, and browser windows.
  */
 
-export function printHtml(htmlContent: string, docTitle: string = 'Hujjat') {
+export interface PrintOptions {
+  pageSize?: string;
+  pageMargin?: string;
+  bodyPadding?: string;
+}
+
+export function printHtml(htmlContent: string, docTitle: string = 'Hujjat', options?: PrintOptions) {
   try {
     // Gather all stylesheets and inline style tags from current document
     const headStyles = Array.from(document.querySelectorAll('head style, head link[rel="stylesheet"], body style'))
       .map((node) => node.outerHTML)
       .join('\n');
+
+    const pageSize = options?.pageSize || 'auto';
+    const pageMargin = options?.pageMargin || '10mm';
+    const bodyPadding = options?.bodyPadding ?? '16px';
 
     // Create a temporary print iframe
     const iframe = document.createElement('iframe');
@@ -41,20 +51,29 @@ export function printHtml(htmlContent: string, docTitle: string = 'Hujjat') {
           ${headStyles}
           <style>
             @page {
-              size: auto;
-              margin: 10mm;
+              size: ${pageSize};
+              margin: ${pageMargin};
             }
             body {
               margin: 0 !important;
-              padding: 16px !important;
+              padding: ${bodyPadding} !important;
               background-color: #ffffff !important;
               color: #0f172a !important;
-              font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+              font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
               -webkit-print-color-adjust: exact !important;
               print-color-adjust: exact !important;
             }
             .no-print, button, select, input[type="button"], input[type="submit"] {
               display: none !important;
+            }
+            .flyer-a4-page {
+              box-shadow: none !important;
+              border-radius: 0 !important;
+              margin: 0 auto !important;
+            }
+            .flyer-page-break {
+              page-break-after: always !important;
+              break-after: page !important;
             }
           </style>
         </head>
@@ -67,8 +86,7 @@ export function printHtml(htmlContent: string, docTitle: string = 'Hujjat') {
     `);
     doc.close();
 
-    // Trigger print after styles render
-    setTimeout(() => {
+    const triggerPrint = () => {
       try {
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
@@ -80,16 +98,43 @@ export function printHtml(htmlContent: string, docTitle: string = 'Hujjat') {
           if (document.body.contains(iframe)) {
             document.body.removeChild(iframe);
           }
-        }, 1000);
+        }, 1200);
       }
-    }, 250);
+    };
+
+    const images = Array.from(doc.images || []);
+    if (images.length === 0) {
+      setTimeout(triggerPrint, 280);
+      return;
+    }
+
+    let printed = false;
+    const safeTrigger = () => {
+      if (printed) return;
+      printed = true;
+      setTimeout(triggerPrint, 180);
+    };
+
+    Promise.all(
+      images.map((img) =>
+        img.complete
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              img.addEventListener('load', () => resolve(), { once: true });
+              img.addEventListener('error', () => resolve(), { once: true });
+            })
+      )
+    ).then(safeTrigger);
+
+    // Fallback timeout in case an external image stalls
+    setTimeout(safeTrigger, 1800);
   } catch (err) {
     console.error('Print utility error:', err);
     window.print();
   }
 }
 
-export function printElementById(elementId: string, docTitle: string = 'Hujjat') {
+export function printElementById(elementId: string, docTitle: string = 'Hujjat', options?: PrintOptions) {
   const el = document.getElementById(elementId);
   if (!el) {
     console.warn(`Print element #${elementId} not found, invoking default window.print()`);
@@ -102,6 +147,6 @@ export function printElementById(elementId: string, docTitle: string = 'Hujjat')
   const noPrintEls = clone.querySelectorAll('.no-print');
   noPrintEls.forEach((item) => item.remove());
 
-  printHtml(clone.outerHTML, docTitle);
+  printHtml(clone.outerHTML, docTitle, options);
 }
 

@@ -34,6 +34,7 @@ import {
   LogOut,
   RefreshCw,
   Award,
+  QrCode,
 } from 'lucide-react';
 import { Branch, Order, Product } from '../../types';
 import { motion, AnimatePresence } from 'motion/react';
@@ -156,6 +157,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         { id: 'akt_sverka', label: 'Akt Sverka (Solishtirma)', icon: FileText },
         { id: 'promotions', label: 'Aksiya va Chegirmalar', icon: Tag },
         { id: 'partner_brands', label: 'Hamkor Brendlar', icon: Award },
+        { id: 'flyer', label: 'A4 Flayer Yaratish', icon: QrCode },
       ],
     },
     {

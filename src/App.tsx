@@ -23,6 +23,7 @@ import { TerritoryManagementModule } from './components/admin/TerritoryManagemen
 import { ImportTemplatesHub } from './components/admin/ImportTemplatesHub';
 import { SalesDoctorModule } from './components/admin/SalesDoctorModule';
 import { PartnerBrandsModule } from './components/admin/PartnerBrandsModule';
+import { FlyerBuilderModule } from './components/admin/FlyerBuilderModule';
 import { KeyRound, User, Send } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
@@ -235,6 +236,7 @@ export default function App() {
         {activeAdminTab === 'ostatka' && <OstatkaModule />}
         {activeAdminTab === 'promotions' && <PromotionsModule />}
         {activeAdminTab === 'partner_brands' && <PartnerBrandsModule />}
+        {activeAdminTab === 'flyer' && <FlyerBuilderModule />}
         {activeAdminTab === 'staff' && <StaffModule />}
         {activeAdminTab === 'delivery' && <DeliveryModule />}
         {activeAdminTab === 'ai' && <AICenter />}

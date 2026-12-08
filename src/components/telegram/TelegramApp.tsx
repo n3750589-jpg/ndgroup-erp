@@ -161,6 +161,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   const gpsWatchIdRef = useRef<number | null>(null);
   const gpsTimeoutGuardRef = useRef<number | null>(null);
   const gpsAttemptIdRef = useRef<number>(0);
+  const deepLinkedProductHandledRef = useRef<boolean>(false);
 
   const clearGpsWatchers = () => {
     if (gpsWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
@@ -497,6 +498,40 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       }
       if (bList.length > 0) {
         setSelectedBranch((prev) => (prev && bList.some((b) => b.id === prev.id) ? prev : bList[0]));
+      }
+
+      if (!deepLinkedProductHandledRef.current && typeof window !== 'undefined') {
+        deepLinkedProductHandledRef.current = true;
+        const params = new URLSearchParams(window.location.search);
+        const targetCode =
+          params.get('product')?.trim() ||
+          params.get('sku')?.trim() ||
+          params.get('code')?.trim() ||
+          '';
+        if (targetCode) {
+          const disabledSet = new Set((cList || []).filter((c) => c.isHidden).map((c) => c.id));
+          const initialBranchId = bList?.[0]?.id;
+          const activeList = (pList || []).filter(
+            (p) => !p.isHidden && !disabledSet.has(p.categoryId) && isProductInStock(p, initialBranchId)
+          );
+          const matchedActive = findProductByScannedCode(targetCode, activeList);
+          if (matchedActive) {
+            setActiveTab('catalog');
+            setSelectedCategory('all');
+            setSearchQuery(matchedActive.nameUz);
+            setModalSize(matchedActive.sizes?.[0] || '');
+            setModalColor(matchedActive.colors?.[0] || '');
+            setSelectedProductModal(matchedActive);
+          } else {
+            const matchedAny = findProductByScannedCode(targetCode, pList || []);
+            setActiveTab('catalog');
+            setScanFeedback(
+              matchedAny
+                ? `"${matchedAny.nameUz}" hozirda qoldiqda tugagan yoki vaqtincha yashirilgan.`
+                : "Flayerdagi QR kod bo'yicha faol mahsulot topilmadi."
+            );
+          }
+        }
       }
     } catch (err: any) {
       if (!silent) setLoadError(err?.message || "Ma'lumotlarni yuklab bo'lmadi");
