@@ -181,10 +181,10 @@ export const FlyerBuilderModule: React.FC = () => {
       const nextEntries: Record<string, string> = {};
       for (const p of selectedProducts) {
         const url = await QRCode.toDataURL(buildQrPayload(p), {
-          width: 220,
-          margin: 1,
-          errorCorrectionLevel: 'M',
-          color: { dark: '#111318', light: '#FFFFFF' },
+          width: 240,
+          margin: 2,
+          errorCorrectionLevel: 'L',
+          color: { dark: '#000000', light: '#FFFFFF' },
         }).catch(() => '');
         if (url) nextEntries[p.id] = url;
       }

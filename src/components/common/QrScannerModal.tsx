@@ -1,6 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import {
+  BarcodeFormat,
+  BinaryBitmap,
+  DecodeHintType,
+  HTMLCanvasElementLuminanceSource,
+  HybridBinarizer,
+  MultiFormatReader,
+} from '@zxing/library';
+import {
   Camera,
   X,
   QrCode,
@@ -19,6 +27,68 @@ interface QrScannerModalProps {
   subtitle?: string;
 }
 
+function getJsQrDecoder(): typeof jsQR {
+  const mod = jsQR as any;
+  if (typeof mod === 'function') return mod;
+  if (mod && typeof mod.default === 'function') return mod.default;
+  return jsQR;
+}
+
+function createZxingReader(): MultiFormatReader {
+  const reader = new MultiFormatReader();
+  const hints = new Map<DecodeHintType, any>();
+  hints.set(DecodeHintType.TRY_HARDER, true);
+  hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+    BarcodeFormat.QR_CODE,
+    BarcodeFormat.EAN_13,
+    BarcodeFormat.EAN_8,
+    BarcodeFormat.CODE_128,
+    BarcodeFormat.CODE_39,
+    BarcodeFormat.UPC_A,
+    BarcodeFormat.UPC_E,
+    BarcodeFormat.DATA_MATRIX,
+  ]);
+  reader.setHints(hints);
+  return reader;
+}
+
+function tryDecodeCanvasSync(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  zxingReader: MultiFormatReader | null
+): string | null {
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 16 || h < 16) return null;
+
+  // 1. Universal pure-JS QR decoder (fast & crisp on centered crops)
+  try {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const decodeQr = getJsQrDecoder();
+    const qrResult = decodeQr(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
+    if (qrResult?.data) {
+      return qrResult.data;
+    }
+  } catch {
+    // ignore frame error
+  }
+
+  // 2. ZXing MultiFormatReader (handles tilted/perspective QR + all 1D barcodes on iOS Safari)
+  if (zxingReader) {
+    try {
+      const source = new HTMLCanvasElementLuminanceSource(canvas, true);
+      const bitmap = new BinaryBitmap(new HybridBinarizer(source));
+      const result = zxingReader.decode(bitmap);
+      const text = result?.getText?.();
+      if (text) return text;
+    } catch {
+      // NotFoundException / ChecksumException are expected when no code is in frame
+    }
+  }
+
+  return null;
+}
+
 export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   open,
   onClose,
@@ -27,10 +97,12 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   subtitle = 'Mahsulot QR kodi yoki shtrix-kodini kameraga qarating',
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fullCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cropCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const detectedOnceRef = useRef<boolean>(false);
+  const zxingReaderRef = useRef<MultiFormatReader | null>(null);
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -40,9 +112,16 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   const [manualCode, setManualCode] = useState<string>('');
   const [fileError, setFileError] = useState<string | null>(null);
 
-  const hasTelegramNativeQr =
-    typeof window !== 'undefined' &&
-    typeof (window as any).Telegram?.WebApp?.showScanQrPopup === 'function';
+  const tgWebApp = typeof window !== 'undefined' ? (window as any).Telegram?.WebApp : undefined;
+  const hasTelegramNativeQr = Boolean(
+    tgWebApp &&
+      typeof tgWebApp.initData === 'string' &&
+      tgWebApp.initData.trim().length > 0 &&
+      tgWebApp.platform &&
+      tgWebApp.platform !== 'unknown' &&
+      typeof tgWebApp.showScanQrPopup === 'function' &&
+      (!tgWebApp.isVersionAtLeast || tgWebApp.isVersionAtLeast('6.4'))
+  );
 
   const stopCamera = () => {
     if (rafRef.current !== null) {
@@ -91,6 +170,14 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     setFileError(null);
     setManualCode('');
 
+    if (!zxingReaderRef.current) {
+      try {
+        zxingReaderRef.current = createZxingReader();
+      } catch {
+        zxingReaderRef.current = null;
+      }
+    }
+
     let cancelled = false;
     let barcodeDetector: any = null;
 
@@ -98,7 +185,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       try {
         const BD = (window as any).BarcodeDetector;
         barcodeDetector = new BD({
-          formats: ['qr_code', 'ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e'],
+          formats: ['qr_code', 'ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'data_matrix'],
         });
       } catch {
         barcodeDetector = null;
@@ -113,14 +200,23 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
 
       setIsStartingCamera(true);
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: facingMode },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-          audio: false,
-        });
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: facingMode },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            },
+            audio: false,
+          });
+        } catch {
+          // Fallback to basic constraints for older devices/browsers
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode },
+            audio: false,
+          });
+        }
 
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
@@ -129,69 +225,122 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
 
         streamRef.current = stream;
         const track = stream.getVideoTracks()[0];
-        if (track && typeof track.getCapabilities === 'function') {
-          const caps: any = track.getCapabilities();
-          setTorchSupported(Boolean(caps?.torch));
+        if (track) {
+          try {
+            const caps: any = typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
+            setTorchSupported(Boolean(caps?.torch));
+            if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous')) {
+              await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] } as any).catch(() => {});
+            }
+          } catch {
+            // ignore unsupported constraints
+          }
         }
 
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
+          videoRef.current.setAttribute('playsinline', 'true');
+          videoRef.current.setAttribute('webkit-playsinline', 'true');
           await videoRef.current.play().catch(() => {});
         }
 
         setIsStartingCamera(false);
 
         let lastScanTs = 0;
+        let tickCount = 0;
         let detectorBusy = false;
 
-        const scanFrame = async (ts: number) => {
+        const scanFrame = (ts: number) => {
           if (cancelled || detectedOnceRef.current) return;
 
           const video = videoRef.current;
-          const canvas = canvasRef.current;
-          if (video && canvas && video.readyState >= 2 && ts - lastScanTs >= 110) {
+          const cropCanvas = cropCanvasRef.current;
+          const fullCanvas = fullCanvasRef.current;
+
+          if (video && cropCanvas && fullCanvas && video.readyState >= 2 && ts - lastScanTs >= 90) {
             lastScanTs = ts;
+            tickCount += 1;
             const vw = video.videoWidth || 0;
             const vh = video.videoHeight || 0;
 
             if (vw > 0 && vh > 0) {
-              const scale = Math.min(1, 720 / Math.max(vw, vh));
-              const cw = Math.max(1, Math.round(vw * scale));
-              const ch = Math.max(1, Math.round(vh * scale));
-              if (canvas.width !== cw) canvas.width = cw;
-              if (canvas.height !== ch) canvas.height = ch;
+              // PASS 1 (Every tick): High-resolution center square crop matching the reticle box
+              const cropSourceSize = Math.max(120, Math.round(Math.min(vw, vh) * 0.66));
+              const sx = Math.max(0, Math.round((vw - cropSourceSize) / 2));
+              const sy = Math.max(0, Math.round((vh - cropSourceSize) / 2));
+              const cropTargetSize = Math.min(840, cropSourceSize);
 
-              const ctx = canvas.getContext('2d', { willReadFrequently: true });
-              if (ctx) {
-                ctx.drawImage(video, 0, 0, cw, ch);
+              if (cropCanvas.width !== cropTargetSize) cropCanvas.width = cropTargetSize;
+              if (cropCanvas.height !== cropTargetSize) cropCanvas.height = cropTargetSize;
 
-                // 1. Universal pure-JS QR decoder (iOS / Android / Desktop)
-                try {
-                  const imgData = ctx.getImageData(0, 0, cw, ch);
-                  const qrResult = jsQR(imgData.data, cw, ch, { inversionAttempts: 'attemptBoth' });
-                  if (qrResult?.data) {
-                    handleSuccessCode(qrResult.data);
+              const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
+              if (cropCtx) {
+                cropCtx.drawImage(
+                  video,
+                  sx,
+                  sy,
+                  cropSourceSize,
+                  cropSourceSize,
+                  0,
+                  0,
+                  cropTargetSize,
+                  cropTargetSize
+                );
+
+                const decodedCrop = tryDecodeCanvasSync(cropCanvas, cropCtx, zxingReaderRef.current);
+                if (decodedCrop) {
+                  handleSuccessCode(decodedCrop);
+                  return;
+                }
+              }
+
+              // PASS 2 (Every 2nd tick): Full frame at up to 1024px for large / off-center codes
+              if (tickCount % 2 === 0) {
+                const scale = Math.min(1, 1024 / Math.max(vw, vh));
+                const cw = Math.max(1, Math.round(vw * scale));
+                const ch = Math.max(1, Math.round(vh * scale));
+                if (fullCanvas.width !== cw) fullCanvas.width = cw;
+                if (fullCanvas.height !== ch) fullCanvas.height = ch;
+
+                const fullCtx = fullCanvas.getContext('2d', { willReadFrequently: true });
+                if (fullCtx) {
+                  fullCtx.drawImage(video, 0, 0, cw, ch);
+
+                  const decodedFull = tryDecodeCanvasSync(fullCanvas, fullCtx, zxingReaderRef.current);
+                  if (decodedFull) {
+                    handleSuccessCode(decodedFull);
                     return;
                   }
-                } catch {
-                  // ignore frame error
-                }
 
-                // 2. Native BarcodeDetector (supports 1D barcodes + QR on supported browsers)
-                if (barcodeDetector && !detectorBusy) {
-                  detectorBusy = true;
-                  barcodeDetector
-                    .detect(canvas)
-                    .then((codes: any[]) => {
-                      detectorBusy = false;
-                      if (!cancelled && Array.isArray(codes) && codes.length > 0 && codes[0]?.rawValue) {
-                        handleSuccessCode(codes[0].rawValue);
-                      }
-                    })
-                    .catch(() => {
-                      detectorBusy = false;
-                    });
+                  // PASS 3: Native hardware BarcodeDetector on full frame
+                  if (barcodeDetector && !detectorBusy) {
+                    detectorBusy = true;
+                    barcodeDetector
+                      .detect(fullCanvas)
+                      .then((codes: any[]) => {
+                        detectorBusy = false;
+                        if (!cancelled && Array.isArray(codes) && codes.length > 0 && codes[0]?.rawValue) {
+                          handleSuccessCode(codes[0].rawValue);
+                        }
+                      })
+                      .catch(() => {
+                        detectorBusy = false;
+                      });
+                  }
                 }
+              } else if (barcodeDetector && !detectorBusy) {
+                detectorBusy = true;
+                barcodeDetector
+                  .detect(cropCanvas)
+                  .then((codes: any[]) => {
+                    detectorBusy = false;
+                    if (!cancelled && Array.isArray(codes) && codes.length > 0 && codes[0]?.rawValue) {
+                      handleSuccessCode(codes[0].rawValue);
+                    }
+                  })
+                  .catch(() => {
+                    detectorBusy = false;
+                  });
               }
             }
           }
@@ -236,6 +385,16 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     }
   };
 
+  const handleRefocus = async () => {
+    const track = streamRef.current?.getVideoTracks?.()[0];
+    if (!track || typeof track.applyConstraints !== 'function') return;
+    try {
+      await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] } as any);
+    } catch {
+      // ignore
+    }
+  };
+
   const handleScanImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -247,21 +406,21 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       if (typeof reader.result !== 'string') return;
       const img = new Image();
       img.onload = async () => {
-        const maxSide = 1280;
+        const maxSide = 1600;
         const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
         const off = document.createElement('canvas');
         off.width = w;
         off.height = h;
-        const ctx = off.getContext('2d');
+        const ctx = off.getContext('2d', { willReadFrequently: true });
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, w, h);
 
-        const imgData = ctx.getImageData(0, 0, w, h);
-        const qrResult = jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
-        if (qrResult?.data) {
-          handleSuccessCode(qrResult.data);
+        const zxing = zxingReaderRef.current || createZxingReader();
+        const decodedSync = tryDecodeCanvasSync(off, ctx, zxing);
+        if (decodedSync) {
+          handleSuccessCode(decodedSync);
           return;
         }
 
@@ -342,7 +501,10 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
 
         {/* Camera Viewport */}
         <div className="p-4 space-y-3">
-          <div className="relative w-full aspect-[4/3] rounded-2xl overflow-hidden bg-black border border-neutral-800 flex items-center justify-center">
+          <div
+            onClick={handleRefocus}
+            className="relative w-full aspect-[4/3] rounded-2xl overflow-hidden bg-black border border-neutral-800 flex items-center justify-center"
+          >
             <video
               ref={videoRef}
               playsInline
@@ -350,11 +512,12 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
               autoPlay
               className={`w-full h-full object-cover ${cameraError ? 'hidden' : ''}`}
             />
-            <canvas ref={canvasRef} className="hidden" />
+            <canvas ref={cropCanvasRef} className="hidden" />
+            <canvas ref={fullCanvasRef} className="hidden" />
 
             {!cameraError && (
               <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                <div className="w-48 h-48 relative rounded-2xl border border-white/25 shadow-[0_0_0_9999px_rgba(0,0,0,0.42)]">
+                <div className="w-52 h-52 relative rounded-2xl border border-white/25 shadow-[0_0_0_9999px_rgba(0,0,0,0.42)]">
                   <span className="absolute -top-0.5 -left-0.5 w-6 h-6 border-t-[3px] border-l-[3px] border-red-500 rounded-tl-xl" />
                   <span className="absolute -top-0.5 -right-0.5 w-6 h-6 border-t-[3px] border-r-[3px] border-red-500 rounded-tr-xl" />
                   <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-[3px] border-l-[3px] border-red-500 rounded-bl-xl" />
@@ -384,7 +547,10 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                 {torchSupported && (
                   <button
                     type="button"
-                    onClick={handleToggleTorch}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleTorch();
+                    }}
                     className={`min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center border cursor-pointer transition-colors ${
                       torchOn
                         ? 'bg-amber-500 text-neutral-950 border-amber-400'
@@ -398,7 +564,10 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'));
+                  }}
                   className="min-h-[38px] min-w-[38px] rounded-xl bg-black/65 hover:bg-black/85 text-white border border-white/20 flex items-center justify-center cursor-pointer"
                   title="Kamerani almashtirish"
                   aria-label="Kamerani almashtirish"
@@ -408,6 +577,10 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
               </div>
             )}
           </div>
+
+          <p className="text-[11px] text-neutral-400 text-center">
+            QR kodni qizil ramka ichiga keltiring (10–20 sm masofada aniqroq o&apos;qiydi).
+          </p>
 
           {fileError && (
             <div className="bg-red-950/70 border border-red-800 text-red-200 px-3 py-2 rounded-xl text-[11px] font-semibold">
