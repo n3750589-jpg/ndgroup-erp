@@ -13,8 +13,9 @@ import {
   ImageIcon,
   AlertTriangle,
 } from 'lucide-react';
-import { PartnerBrand } from '../../types';
+import { PartnerBrand, Category } from '../../types';
 import {
+  fetchCategories,
   fetchPartnerBrands,
   createPartnerBrand,
   updatePartnerBrand,
@@ -60,6 +61,9 @@ export const PartnerBrandsModule: React.FC = () => {
   const [nameInput, setNameInput] = useState('');
   const [logoUrlInput, setLogoUrlInput] = useState('');
   const [activeInput, setActiveInput] = useState(true);
+  const [categoryIdsInput, setCategoryIdsInput] = useState<string[]>([]);
+  const [allCategories, setAllCategories] = useState<Category[]>([]);
+  const [categoryFilter, setCategoryFilter] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [previewFailed, setPreviewFailed] = useState(false);
@@ -73,8 +77,9 @@ export const PartnerBrandsModule: React.FC = () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const list = await fetchPartnerBrands();
+      const [list, cats] = await Promise.all([fetchPartnerBrands(), fetchCategories().catch(() => [])]);
       setBrands(list);
+      setAllCategories(cats || []);
     } catch (err: any) {
       setErrorMsg(err?.message || "Hamkor brendlarni yuklab bo'lmadi");
     } finally {
@@ -92,6 +97,8 @@ export const PartnerBrandsModule: React.FC = () => {
     setNameInput('');
     setLogoUrlInput('');
     setActiveInput(true);
+    setCategoryIdsInput([]);
+    setCategoryFilter('');
     setModalError(null);
     setPreviewFailed(false);
     setShowModal(true);
@@ -102,6 +109,8 @@ export const PartnerBrandsModule: React.FC = () => {
     setNameInput(brand.name);
     setLogoUrlInput(brand.logoUrl);
     setActiveInput(brand.active !== false);
+    setCategoryIdsInput(brand.categoryIds || []);
+    setCategoryFilter('');
     setModalError(null);
     setPreviewFailed(false);
     setShowModal(true);
@@ -143,6 +152,7 @@ export const PartnerBrandsModule: React.FC = () => {
           name: trimmedName,
           logoUrl: trimmedLogo,
           active: activeInput,
+          categoryIds: categoryIdsInput,
         });
         setBrands((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
         notifySuccess(`"${updated.name}" brendi yangilandi`);
@@ -151,6 +161,7 @@ export const PartnerBrandsModule: React.FC = () => {
           name: trimmedName,
           logoUrl: trimmedLogo,
           active: activeInput,
+          categoryIds: categoryIdsInput,
         });
         setBrands((prev) => [created, ...prev]);
         notifySuccess(`"${created.name}" hamkor brendlarga qo'shildi`);
@@ -277,6 +288,15 @@ export const PartnerBrandsModule: React.FC = () => {
                     {brand.active ? 'Faol' : 'Yashirilgan'}
                   </span>
                 </div>
+                <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">
+                  {brand.categoryIds && brand.categoryIds.length > 0
+                    ? 'Kategoriyalar: ' +
+                      brand.categoryIds
+                        .map((id) => allCategories.find((c) => c.id === id)?.nameUz)
+                        .filter(Boolean)
+                        .join(', ')
+                    : "Kategoriya ulanmagan — mahsulotdagi brend nomi bo'yicha"}
+                </p>
               </div>
 
               <div className="flex items-center gap-1.5 pt-2 border-t border-slate-100">
@@ -412,6 +432,57 @@ export const PartnerBrandsModule: React.FC = () => {
                 />
                 <span className="font-bold text-slate-800">Klient panelidagi karuselda ko&apos;rsatish</span>
               </label>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 text-xs">
+                    Ulangan kategoriyalar ({categoryIdsInput.length})
+                  </span>
+                  {categoryIdsInput.length > 0 && (
+                    <button type="button" onClick={() => setCategoryIdsInput([])}
+                      className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer">
+                      Tozalash
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Mijoz shu brendni bosganda faqat belgilangan kategoriyalar mahsulotlari chiqadi.
+                </p>
+                <input
+                  type="text"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  placeholder="Kategoriya qidirish…"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-red-500"
+                />
+                <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                  {allCategories.length === 0 ? (
+                    <div className="p-3 text-[11px] text-slate-500">Kategoriyalar topilmadi (SalesDoctor sinxronlashini tekshiring).</div>
+                  ) : (
+                    allCategories
+                      .filter((c) => !categoryFilter.trim() || c.nameUz.toLowerCase().includes(categoryFilter.trim().toLowerCase()))
+                      .map((c) => {
+                        const checked = categoryIdsInput.includes(c.id);
+                        return (
+                          <label key={c.id} className="flex items-center gap-2 px-3 py-2 text-xs cursor-pointer hover:bg-slate-50">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setCategoryIdsInput((prev) =>
+                                  checked ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                                )
+                              }
+                              className="w-4 h-4 accent-red-600"
+                            />
+                            <span className="font-semibold text-slate-800">{c.nameUz}</span>
+                            {c.isHidden && <span className="ml-auto text-[10px] text-slate-400">yashirin</span>}
+                          </label>
+                        );
+                      })
+                  )}
+                </div>
+              </div>
 
               {modalError && (
                 <div className="bg-rose-50 border border-rose-200 text-rose-800 px-3 py-2 rounded-xl text-xs font-bold">

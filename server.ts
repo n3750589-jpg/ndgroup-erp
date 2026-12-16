@@ -38,6 +38,8 @@ import {
   PartnerBrand,
   TelegramAdminEntry,
   SalesDocConfigStatus,
+  AiProviderId,
+  AiConfigStatus,
 } from './src/types.js';
 
 const app = express();
@@ -89,6 +91,14 @@ let promotions: Promotion[] = [...INITIAL_PROMOTIONS];
 let posReceipts: any[] = [];
 let territories: Territory[] = [];
 let partnerBrands: PartnerBrand[] = [];
+// Admin paneldan kiritilgan AI kaliti (provayder avtomatik aniqlanadi). Kalit mijozga hech qachon yuborilmaydi.
+let aiConfig: {
+  apiKey: string;
+  provider: AiProviderId | null;
+  model: string;
+  verifiedAt: string | null;
+  lastError: string | null;
+} = { apiKey: '', provider: null, model: '', verifiedAt: null, lastError: null };
 
 // Initialize hashed password for initial administrator
 staffPasswordHashes.set('st_admin_1', hashPassword(process.env.ADMIN_PASSCODE || '123'));
@@ -357,6 +367,7 @@ function buildStateSnapshotEntries(): Array<[string, any]> {
     ['payments', payments],
     ['promotions', promotions],
     ['partnerBrands', partnerBrands],
+    ['aiConfig', aiConfig],
     [
       'systemSettings',
       {
@@ -483,6 +494,15 @@ function applySavedSnapshot(parsed: Record<string, any>) {
   if (Array.isArray(parsed.payments)) payments = parsed.payments;
   if (Array.isArray(parsed.promotions)) promotions = parsed.promotions;
   if (Array.isArray(parsed.partnerBrands)) partnerBrands = parsed.partnerBrands;
+  if (parsed.aiConfig && typeof parsed.aiConfig === 'object' && typeof parsed.aiConfig.apiKey === 'string') {
+    aiConfig = {
+      apiKey: parsed.aiConfig.apiKey,
+      provider: parsed.aiConfig.provider || null,
+      model: typeof parsed.aiConfig.model === 'string' ? parsed.aiConfig.model : '',
+      verifiedAt: parsed.aiConfig.verifiedAt || null,
+      lastError: parsed.aiConfig.lastError || null,
+    };
+  }
   if (parsed.systemSettings && typeof parsed.systemSettings === 'object') {
     systemSettings = { ...systemSettings, ...parsed.systemSettings, territories };
   }
@@ -615,6 +635,7 @@ function saveCatalogCache() {
       payments,
       promotions,
       partnerBrands,
+      aiConfig,
       systemSettings: {
         minOrderAmountClient: systemSettings.minOrderAmountClient,
         minOrderAmountAgent: systemSettings.minOrderAmountAgent,
@@ -2389,6 +2410,191 @@ async function generateContentWithRetry(
   throw lastErr;
 }
 
+// ================= UNIVERSAL AI PROVAYDER (admin kiritgan kalit bo'yicha) ================= //
+type AiKind = 'gemini' | 'openai' | 'anthropic';
+const AI_PROVIDERS: Record<AiProviderId, { label: string; kind: AiKind; baseUrl: string; prefer: RegExp[] }> = {
+  gemini: { label: 'Google Gemini', kind: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', prefer: [/flash-lite/i, /flash/i, /gemini/i] },
+  openai: { label: 'OpenAI', kind: 'openai', baseUrl: 'https://api.openai.com/v1', prefer: [/^gpt-4o-mini$/i, /^gpt-4\.1-mini$/i, /^gpt-4o$/i, /^gpt-/i] },
+  anthropic: { label: 'Anthropic Claude', kind: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', prefer: [/haiku/i, /sonnet/i, /claude/i] },
+  groq: { label: 'Groq', kind: 'openai', baseUrl: 'https://api.groq.com/openai/v1', prefer: [/llama-3\.3-70b/i, /llama/i, /./] },
+  openrouter: { label: 'OpenRouter', kind: 'openai', baseUrl: 'https://openrouter.ai/api/v1', prefer: [/^openai\/gpt-4o-mini$/i, /^google\/gemini.*flash/i, /./] },
+  deepseek: { label: 'DeepSeek', kind: 'openai', baseUrl: 'https://api.deepseek.com/v1', prefer: [/^deepseek-chat$/i, /deepseek/i] },
+  xai: { label: 'xAI Grok', kind: 'openai', baseUrl: 'https://api.x.ai/v1', prefer: [/grok.*mini/i, /grok/i] },
+  mistral: { label: 'Mistral', kind: 'openai', baseUrl: 'https://api.mistral.ai/v1', prefer: [/mistral-small-latest/i, /mistral-large-latest/i, /mistral/i] },
+};
+
+/** Kalit ko'rinishidan qaysi provayder bo'lishi mumkinligini taxmin qiladi (keyin haqiqiy so'rov bilan tekshiriladi). */
+function guessAiProviders(key: string): AiProviderId[] {
+  const k = key.trim();
+  if (k.startsWith('sk-ant-')) return ['anthropic'];
+  if (k.startsWith('sk-or-')) return ['openrouter'];
+  if (k.startsWith('AIza')) return ['gemini'];
+  if (k.startsWith('gsk_')) return ['groq'];
+  if (k.startsWith('xai-')) return ['xai'];
+  if (/^sk-(proj|svcacct|admin)-/.test(k)) return ['openai'];
+  if (k.startsWith('sk-')) return ['openai', 'deepseek'];
+  return ['mistral', 'openai', 'deepseek', 'groq', 'openrouter', 'anthropic', 'gemini'];
+}
+
+function aiAuthHeaders(provider: AiProviderId, key: string): Record<string, string> {
+  const kind = AI_PROVIDERS[provider].kind;
+  if (kind === 'anthropic') return { 'x-api-key': key, 'anthropic-version': '2023-06-01' };
+  if (kind === 'gemini') return { 'x-goog-api-key': key };
+  return { Authorization: 'Bearer ' + key };
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, ms = 20000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Provayderning modellar ro'yxatini olib, eng mosini tanlaydi. Kalit noto'g'ri bo'lsa xato tashlaydi. */
+async function listAndPickAiModel(provider: AiProviderId, key: string): Promise<string> {
+  const p = AI_PROVIDERS[provider];
+  const res = await fetchWithTimeout(p.baseUrl + '/models', { headers: aiAuthHeaders(provider, key) }, 15000);
+  if (!res.ok) {
+    const err: any = new Error(p.label + ': ' + res.status);
+    err.status = res.status;
+    throw err;
+  }
+  const data: any = await res.json().catch(() => ({}));
+  let ids: string[] = [];
+  if (p.kind === 'gemini') {
+    ids = (data.models || [])
+      .filter((m: any) => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map((m: any) => String(m.name || '').replace(/^models\//, ''));
+  } else {
+    ids = (data.data || data.models || []).map((m: any) => String(m.id || m.name || ''));
+  }
+  ids = ids.filter(Boolean).filter((id) => !/embed|whisper|tts|audio|image|dall-e|moderation|vision-only|guard|realtime|transcribe/i.test(id));
+  if (ids.length === 0) throw new Error(p.label + ': matn modeli topilmadi');
+  for (const rx of p.prefer) {
+    const hit = ids.find((id) => rx.test(id));
+    if (hit) return hit;
+  }
+  return ids[0];
+}
+
+/** Kalitni tekshiradi: provayderni aniqlaydi va modelni tanlaydi. */
+async function detectAiProvider(key: string, preferredModel?: string): Promise<{ provider: AiProviderId; model: string }> {
+  const errors: string[] = [];
+  for (const provider of guessAiProviders(key)) {
+    try {
+      const picked = await listAndPickAiModel(provider, key);
+      return { provider, model: preferredModel?.trim() || picked };
+    } catch (err: any) {
+      errors.push(String(err?.message || err));
+    }
+  }
+  throw new Error("Kalit hech bir AI xizmatida ishlamadi (" + errors.join('; ') + ')');
+}
+
+function getAiConfigStatus(): AiConfigStatus {
+  if (aiConfig.apiKey && aiConfig.provider) {
+    return {
+      configured: true,
+      provider: aiConfig.provider,
+      providerLabel: AI_PROVIDERS[aiConfig.provider]?.label || aiConfig.provider,
+      model: aiConfig.model || null,
+      keyHint: '••••' + aiConfig.apiKey.slice(-4),
+      source: 'admin',
+      verifiedAt: aiConfig.verifiedAt,
+      lastError: aiConfig.lastError,
+    };
+  }
+  if (process.env.GEMINI_API_KEY) {
+    return { configured: true, provider: 'gemini', providerLabel: 'Google Gemini (server muhiti)', model: 'gemini-4-hydrogen', keyHint: null, source: 'env' };
+  }
+  return { configured: false, provider: null, providerLabel: null, model: null, keyHint: null, source: 'none' };
+}
+
+function extractJsonObject(text: string): any {
+  const t = String(text || '').trim();
+  try {
+    return JSON.parse(t);
+  } catch {
+    const s = t.indexOf('{');
+    const e = t.lastIndexOf('}');
+    if (s >= 0 && e > s) return JSON.parse(t.slice(s, e + 1));
+    throw new Error('AI javobi JSON emas');
+  }
+}
+
+/** Tanlangan provayder orqali JSON javob oladi. Admin kaliti bo'lmasa — avvalgidek server GEMINI_API_KEY. */
+async function aiGenerateJson(opts: { system: string; prompt: string; geminiSchema?: any }): Promise<any> {
+  if (!aiConfig.apiKey || !aiConfig.provider) {
+    const ai = getGeminiClient();
+    const response = await generateContentWithRetry(ai, {
+      model: 'gemini-4-hydrogen',
+      contents: opts.prompt,
+      config: { systemInstruction: opts.system, responseMimeType: 'application/json', ...(opts.geminiSchema ? { responseSchema: opts.geminiSchema } : {}) },
+    });
+    return extractJsonObject(response.text || '{}');
+  }
+
+  const provider = aiConfig.provider;
+  const p = AI_PROVIDERS[provider];
+  const key = aiConfig.apiKey;
+  const model = aiConfig.model;
+  const system = opts.system + "\n\nJavobni FAQAT bitta JSON obyekt ko'rinishida qaytaring, boshqa matnsiz.";
+
+  if (p.kind === 'gemini') {
+    const ai = new GoogleGenAI({ apiKey: key });
+    const response = await generateContentWithRetry(ai, {
+      model,
+      contents: opts.prompt,
+      config: { systemInstruction: system, responseMimeType: 'application/json', ...(opts.geminiSchema ? { responseSchema: opts.geminiSchema } : {}) },
+    });
+    return extractJsonObject(response.text || '{}');
+  }
+
+  if (p.kind === 'anthropic') {
+    const res = await fetchWithTimeout(p.baseUrl + '/messages', {
+      method: 'POST',
+      headers: { ...aiAuthHeaders(provider, key), 'content-type': 'application/json' },
+      body: JSON.stringify({ model, max_tokens: 1500, system, messages: [{ role: 'user', content: opts.prompt }] }),
+    });
+    if (!res.ok) {
+      const err: any = new Error(p.label + ' ' + res.status + ': ' + (await res.text()).slice(0, 300));
+      err.status = res.status;
+      throw err;
+    }
+    const data: any = await res.json();
+    const text = (data.content || []).map((c: any) => c.text || '').join('');
+    return extractJsonObject(text);
+  }
+
+  // OpenAI-mos API'lar: OpenAI, Groq, OpenRouter, DeepSeek, xAI, Mistral
+  const call = async (withJsonMode: boolean) =>
+    fetchWithTimeout(p.baseUrl + '/chat/completions', {
+      method: 'POST',
+      headers: { ...aiAuthHeaders(provider, key), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        temperature: 0.4,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: opts.prompt },
+        ],
+        ...(withJsonMode ? { response_format: { type: 'json_object' } } : {}),
+      }),
+    });
+  let res = await call(true);
+  if (res.status === 400) res = await call(false);
+  if (!res.ok) {
+    const err: any = new Error(p.label + ' ' + res.status + ': ' + (await res.text()).slice(0, 300));
+    err.status = res.status;
+    throw err;
+  }
+  const data: any = await res.json();
+  return extractJsonObject(data.choices?.[0]?.message?.content || '');
+}
+
 function addAuditLog(action: string, module: AuditLog['module'], details: string, userName = 'Admin') {
   const newLog: AuditLog = {
     id: `aud_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -2856,7 +3062,6 @@ app.post('/api/client/ai-consultant', requireTelegramOrAdmin, async (req, res) =
   }
 
   try {
-    const ai = getGeminiClient();
     const categoryNameMap = new Map(categories.filter((c) => !c.isHidden).map((c) => [c.id, c.nameUz]));
     const activeBranch = branches.find((b) => b.id === branchId) || branches[0];
 
@@ -2927,13 +3132,10 @@ ${JSON.stringify(contextCatalog)}`;
       ? `Oldingi suhbat:\n${historyText}\n\nMijozning yangi savoli: ${rawMessage}`
       : rawMessage;
 
-    const response = await generateContentWithRetry(ai, {
-      model: 'gemini-4-hydrogen',
-      contents: promptText,
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
+    const parsed = await aiGenerateJson({
+      system: systemInstruction + '\nJSON tuzilishi: {"reply": "matn", "recommendedProductIds": ["id", ...]}',
+      prompt: promptText,
+      geminiSchema: {
           type: Type.OBJECT,
           properties: {
             reply: {
@@ -2947,11 +3149,9 @@ ${JSON.stringify(contextCatalog)}`;
             },
           },
           required: ['reply', 'recommendedProductIds'],
-        },
       },
     });
 
-    const parsed = JSON.parse(response.text || '{}');
     const rawIds: string[] = Array.isArray(parsed.recommendedProductIds)
       ? parsed.recommendedProductIds.map((id: any) => String(id))
       : [];
@@ -2978,7 +3178,7 @@ ${JSON.stringify(contextCatalog)}`;
     const friendlyMsg = /503|UNAVAILABLE|high demand/i.test(rawMsg)
       ? "AI serveri hozir vaqtincha band. Bir necha soniyadan so'ng qayta urinib ko'ring."
       : /API_KEY|PERMISSION_DENIED|401|403/i.test(rawMsg)
-      ? "AI xizmati kaliti sozlanmagan yoki ruxsat etilmagan."
+      ? "AI xizmati hozircha ulanmagan. Admin panel → Sozlamalar → AI kaliti bo'limida kalitni kiriting."
       : "AI Maslahatchi xizmatiga vaqtincha ulanib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.";
     res.status(502).json({
       error: 'AI_SERVICE_ERROR',
@@ -3243,6 +3443,67 @@ function sanitizeBrandLogoUrl(raw: unknown): string {
   return '';
 }
 
+function sanitizeBrandCategoryIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const known = new Set(categories.map((c) => c.id));
+  return Array.from(new Set(raw.map((x) => String(x)).filter((id) => known.has(id)))).slice(0, 200);
+}
+
+// --- AI kaliti (admin) --- //
+app.get('/api/ai-config', requireAdminAuth, (_req, res) => {
+  res.json(getAiConfigStatus());
+});
+
+app.put('/api/ai-config', requireAdminAuth, async (req, res) => {
+  const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+  const model = typeof req.body?.model === 'string' ? req.body.model.trim().slice(0, 120) : '';
+  if (!apiKey && !model) {
+    return res.status(400).json({ error: 'AI API kalitini kiriting' });
+  }
+  const keyToCheck = apiKey || aiConfig.apiKey;
+  if (!keyToCheck) return res.status(400).json({ error: 'AI API kalitini kiriting' });
+  if (keyToCheck.length < 20 || keyToCheck.length > 400 || /\s/.test(keyToCheck)) {
+    return res.status(400).json({ error: "Kalit formati noto'g'ri (bo'sh joysiz, to'liq nusxa oling)" });
+  }
+  try {
+    const detected = await detectAiProvider(keyToCheck, model);
+    aiConfig = {
+      apiKey: keyToCheck,
+      provider: detected.provider,
+      model: detected.model,
+      verifiedAt: new Date().toISOString(),
+      lastError: null,
+    };
+    saveCatalogCache();
+    addAuditLog('UPDATE_AI_KEY', 'Security', `AI kaliti ulandi: ${AI_PROVIDERS[detected.provider].label}, model ${detected.model}`);
+    res.json(getAiConfigStatus());
+  } catch (err: any) {
+    res.status(400).json({ error: String(err?.message || "Kalitni tekshirib bo'lmadi") });
+  }
+});
+
+app.delete('/api/ai-config', requireAdminAuth, (_req, res) => {
+  aiConfig = { apiKey: '', provider: null, model: '', verifiedAt: null, lastError: null };
+  saveCatalogCache();
+  addAuditLog('DELETE_AI_KEY', 'Security', "AI kaliti o'chirildi");
+  res.json(getAiConfigStatus());
+});
+
+app.post('/api/ai-config/test', requireAdminAuth, async (_req, res) => {
+  try {
+    const out = await aiGenerateJson({
+      system: "Siz test yordamchisisiz. O'zbek tilida qisqa javob bering.",
+      prompt: 'Faqat {"reply": "AI ishlayapti"} JSON qaytaring.',
+    });
+    aiConfig.lastError = null;
+    res.json({ ok: true, reply: String(out?.reply || '').slice(0, 200), status: getAiConfigStatus() });
+  } catch (err: any) {
+    aiConfig.lastError = String(err?.message || 'Xatolik').slice(0, 300);
+    saveCatalogCache();
+    res.status(502).json({ ok: false, error: aiConfig.lastError });
+  }
+});
+
 app.post('/api/partner-brands', requireAdminAuth, (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const name = typeof body.name === 'string' ? body.name.trim().slice(0, 100) : '';
@@ -3261,6 +3522,7 @@ app.post('/api/partner-brands', requireAdminAuth, (req, res) => {
     logoUrl,
     active: body.active !== false,
     createdAt: new Date().toISOString(),
+    categoryIds: sanitizeBrandCategoryIds(body.categoryIds),
   };
 
   partnerBrands.unshift(created);
@@ -3291,6 +3553,7 @@ app.put('/api/partner-brands/:id', requireAdminAuth, (req, res) => {
     name: nextName,
     logoUrl: nextLogo,
     active: typeof body.active === 'boolean' ? body.active : current.active,
+    categoryIds: body.categoryIds !== undefined ? sanitizeBrandCategoryIds(body.categoryIds) : current.categoryIds || [],
   };
 
   saveCatalogCache();

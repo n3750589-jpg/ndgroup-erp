@@ -16,6 +16,7 @@ import {
   PartnerBrand,
   TelegramAdminEntry,
   SalesDocConfigStatus,
+  AiConfigStatus,
 } from '../types';
 
 // In-memory Admin Bearer token (never persisted in localStorage/sessionStorage)
@@ -626,6 +627,30 @@ export async function askClientAiConsultant(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  return parseJsonOrThrow(res);
+}
+
+// AI kaliti (admin). Kalitning o'zi serverda qoladi, bu yerga faqat holat qaytadi.
+export async function fetchAiConfig(): Promise<AiConfigStatus> {
+  const res = await apiFetch('/api/ai-config');
+  return parseJsonOrThrow(res);
+}
+
+export async function saveAiConfig(payload: { apiKey?: string; model?: string }): Promise<AiConfigStatus> {
+  const res = await apiFetch('/api/ai-config', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function deleteAiConfig(): Promise<AiConfigStatus> {
+  const res = await apiFetch('/api/ai-config', { method: 'DELETE' });
+  return parseJsonOrThrow(res);
+}
+
+export async function testAiConfig(): Promise<{ ok: boolean; reply?: string; error?: string }> {
+  const res = await apiFetch('/api/ai-config/test', { method: 'POST' });
   return parseJsonOrThrow(res);
 }
 

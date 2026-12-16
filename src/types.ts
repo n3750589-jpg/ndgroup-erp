@@ -319,6 +319,30 @@ export interface PartnerBrand {
   logoUrl: string;
   active: boolean;
   createdAt?: string;
+  /** Shu brendga ulangan mahsulot kategoriyalari (admin belgilaydi). Bo'sh bo'lsa — mahsulotdagi brend nomi bo'yicha. */
+  categoryIds?: string[];
+}
+
+export type AiProviderId =
+  | 'gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'groq'
+  | 'openrouter'
+  | 'deepseek'
+  | 'xai'
+  | 'mistral';
+
+/** Admin panelga qaytadigan AI holati. Kalitning o'zi hech qachon qaytarilmaydi. */
+export interface AiConfigStatus {
+  configured: boolean;
+  provider: AiProviderId | null;
+  providerLabel: string | null;
+  model: string | null;
+  keyHint: string | null;
+  source: 'admin' | 'env' | 'none';
+  verifiedAt?: string | null;
+  lastError?: string | null;
 }
 
 export interface TelegramAdminEntry {

@@ -1,9 +1,159 @@
 import React, { useState, useEffect } from 'react';
 import { Sliders, MapPin, ShoppingCart, DollarSign, ShieldAlert, CheckCircle2, Save, Info, Trash2, Download, FileSpreadsheet, RefreshCw, Building2, PhoneCall } from 'lucide-react';
-import { SystemSettings } from '../../types';
-import { fetchSettings, updateSettings, resetDatabaseExceptProducts } from '../../services/api';
+import { SystemSettings, AiConfigStatus } from '../../types';
+import {
+  fetchSettings,
+  updateSettings,
+  resetDatabaseExceptProducts,
+  fetchAiConfig,
+  saveAiConfig,
+  deleteAiConfig,
+  testAiConfig,
+} from '../../services/api';
 import { IMPORT_TEMPLATES, downloadTemplateById } from '../../utils/templateUtils';
 import { ClientQrPoster } from './ClientQrPoster';
+
+/**
+ * AI kaliti kartasi. Admin istalgan provayder kalitini qo'yadi (Gemini, OpenAI, Claude, Groq,
+ * OpenRouter, DeepSeek, xAI, Mistral) — server kalitni tekshirib, provayder va modelni o'zi aniqlaydi.
+ * Kalit faqat serverda saqlanadi; bu yerga faqat oxirgi 4 belgisi qaytadi.
+ */
+const AiKeyCard: React.FC = () => {
+  const [status, setStatus] = useState<AiConfigStatus | null>(null);
+  const [apiKey, setApiKey] = useState('');
+  const [model, setModel] = useState('');
+  const [busy, setBusy] = useState<'save' | 'test' | 'delete' | null>(null);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    fetchAiConfig()
+      .then(setStatus)
+      .catch((err) => setNotice({ ok: false, text: err?.message || "AI holatini o'qib bo'lmadi" }));
+  }, []);
+
+  const handleSave = async () => {
+    if (!apiKey.trim() && !model.trim()) {
+      setNotice({ ok: false, text: 'AI API kalitini kiriting.' });
+      return;
+    }
+    setBusy('save');
+    setNotice(null);
+    try {
+      const st = await saveAiConfig({ apiKey: apiKey.trim() || undefined, model: model.trim() || undefined });
+      setStatus(st);
+      setApiKey('');
+      setNotice({ ok: true, text: `Ulandi: ${st.providerLabel} · model ${st.model}` });
+    } catch (err: any) {
+      setNotice({ ok: false, text: err?.message || 'Kalitni tekshirib bo\'lmadi' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleTest = async () => {
+    setBusy('test');
+    setNotice(null);
+    try {
+      const res = await testAiConfig();
+      setNotice(res.ok ? { ok: true, text: `AI javob berdi: «${res.reply || 'OK'}»` } : { ok: false, text: res.error || 'AI javob bermadi' });
+    } catch (err: any) {
+      setNotice({ ok: false, text: err?.message || 'AI javob bermadi' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDelete = async () => {
+    setBusy('delete');
+    setNotice(null);
+    try {
+      setStatus(await deleteAiConfig());
+      setNotice({ ok: true, text: "Admin kaliti o'chirildi." });
+    } catch (err: any) {
+      setNotice({ ok: false, text: err?.message || "O'chirib bo'lmadi" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="font-black text-slate-900 text-sm">AI kaliti (mijozlar uchun AI Maslahatchi)</h3>
+          <p className="text-xs text-slate-500 mt-1">
+            Istalgan AI xizmati kalitini qo&apos;ying: Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, xAI yoki Mistral.
+            Tizim kalitni tekshirib, xizmat turini va modelni o&apos;zi aniqlaydi.
+          </p>
+        </div>
+        <span
+          className={`shrink-0 text-[11px] font-black px-2.5 py-1 rounded-full ${
+            status?.configured ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+          }`}
+        >
+          {status?.configured ? 'Ulangan' : 'Ulanmagan'}
+        </span>
+      </div>
+
+      {status?.configured && (
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 text-xs text-slate-700 space-y-1">
+          <div><b>Xizmat:</b> {status.providerLabel}</div>
+          <div><b>Model:</b> {status.model}</div>
+          {status.keyHint && <div><b>Kalit:</b> {status.keyHint}</div>}
+          {status.source === 'env' && <div className="text-slate-500">Server muhitidagi GEMINI_API_KEY ishlatilmoqda.</div>}
+          {status.lastError && <div className="text-rose-600"><b>Oxirgi xato:</b> {status.lastError}</div>}
+        </div>
+      )}
+
+      <div className="grid gap-3 sm:grid-cols-[1fr_220px]">
+        <label className="text-xs font-bold text-slate-700 space-y-1.5">
+          <span>API kalit</span>
+          <input
+            type="password"
+            autoComplete="off"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder={status?.keyHint ? `Yangi kalit (hozirgi: ${status.keyHint})` : 'AIza… / sk-… / sk-ant-… / gsk_…'}
+            className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 font-mono text-xs focus:outline-none focus:border-indigo-500"
+          />
+        </label>
+        <label className="text-xs font-bold text-slate-700 space-y-1.5">
+          <span>Model (ixtiyoriy)</span>
+          <input
+            type="text"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="avtomatik"
+            className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 font-mono text-xs focus:outline-none focus:border-indigo-500"
+          />
+        </label>
+      </div>
+
+      {notice && (
+        <div className={`text-xs font-semibold rounded-xl px-3 py-2 ${notice.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'}`}>
+          {notice.text}
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={handleSave} disabled={busy !== null}
+          className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-extrabold px-4 py-2.5 rounded-xl text-xs">
+          {busy === 'save' ? 'Tekshirilmoqda…' : 'Tekshirish va saqlash'}
+        </button>
+        <button type="button" onClick={handleTest} disabled={busy !== null || !status?.configured}
+          className="bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-extrabold px-4 py-2.5 rounded-xl text-xs">
+          {busy === 'test' ? 'Sinanmoqda…' : 'AI ni sinash'}
+        </button>
+        {status?.source === 'admin' && (
+          <button type="button" onClick={handleDelete} disabled={busy !== null}
+            className="bg-rose-50 hover:bg-rose-100 text-rose-700 font-extrabold px-4 py-2.5 rounded-xl text-xs">
+            Kalitni o&apos;chirish
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
 
 export const SystemSettingsModule: React.FC = () => {
   const [settings, setSettings] = useState<SystemSettings>({
@@ -404,6 +554,8 @@ export const SystemSettingsModule: React.FC = () => {
           </button>
         </div>
       </form>
+
+      <AiKeyCard />
 
       {/* MODAL: RESET DATABASE CONFIRMATION */}
       {showResetConfirmModal && (

@@ -96,6 +96,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   const [branches, setBranches] = useState<Branch[]>([]);
   const [selectedBranch, setSelectedBranch] = useState<Branch | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedBrandId, setSelectedBrandId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isQrScannerOpen, setIsQrScannerOpen] = useState<boolean>(false);
   const [scanFeedback, setScanFeedback] = useState<string | null>(null);
@@ -596,8 +597,19 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     return isProductInStock(p, selectedBranch?.id);
   });
 
+  // Hamkor brend tanlansa: admin ulagan kategoriyalar bo'yicha (ulanmagan bo'lsa — mahsulotdagi brend nomi bo'yicha)
+  const selectedBrand = selectedBrandId ? partnerBrands.find((b) => b.id === selectedBrandId) || null : null;
+  const brandCategorySet = new Set(selectedBrand?.categoryIds || []);
+  const matchesSelectedBrand = (p: Product) => {
+    if (!selectedBrand) return true;
+    if (brandCategorySet.size > 0) return brandCategorySet.has(p.categoryId);
+    const bn = selectedBrand.name.trim().toLowerCase();
+    return Boolean(p.brand && p.brand.toLowerCase().includes(bn)) || p.nameUz.toLowerCase().includes(bn);
+  };
+  const brandScopedProducts = availableProducts.filter(matchesSelectedBrand);
+
   const visibleCategories = categories.filter(
-    (c) => !c.isHidden && availableProducts.some((p) => p.categoryId === c.id)
+    (c) => !c.isHidden && brandScopedProducts.some((p) => p.categoryId === c.id)
   );
 
   useEffect(() => {
@@ -636,7 +648,8 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     }
   };
 
-  const filteredProducts = availableProducts.filter((p) => {
+  const categoryOrder = new Map(categories.map((c, i) => [c.id, i]));
+  const filteredProducts = brandScopedProducts.filter((p) => {
     const matchCat = selectedCategory === 'all' || p.categoryId === selectedCategory;
     const q = searchQuery.toLowerCase().trim();
     const matchSearch =
@@ -649,7 +662,30 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       (p.salesDocId && p.salesDocId.toLowerCase().includes(q)) ||
       (p.salesDocCode1C && p.salesDocCode1C.toLowerCase().includes(q));
     return matchCat && matchSearch;
-  });
+  }).sort(
+    (a, b) =>
+      (categoryOrder.get(a.categoryId) ?? 9999) - (categoryOrder.get(b.categoryId) ?? 9999) ||
+      a.nameUz.localeCompare(b.nameUz)
+  );
+
+  // "Hammasi" ko'rinishida mahsulotlar kategoriya bo'yicha alohida bo'limlarda chiqadi (aralashib ketmaydi)
+  const isGroupedView = selectedCategory === 'all' && !searchQuery.trim();
+  const productGroups: Array<{ id: string; title: string; items: Product[] }> = (() => {
+    if (!isGroupedView) return [{ id: 'flat', title: '', items: filteredProducts }];
+    const map = new Map<string, Product[]>();
+    filteredProducts.forEach((p) => {
+      const k = p.categoryId || '_none';
+      if (!map.has(k)) map.set(k, []);
+      map.get(k)!.push(p);
+    });
+    return Array.from(map.entries()).map(([id, items]) => ({
+      id,
+      title: categories.find((c) => c.id === id)?.nameUz || 'Boshqa mahsulotlar',
+      items,
+    }));
+  })();
+
+  const minOrderAmount = Number(systemSettings.minOrderAmountClient) || 0;
 
   const addToCart = (product: Product, size?: string, color?: string) => {
     if (!isProductInStock(product, selectedBranch?.id)) {
@@ -819,11 +855,29 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     }
   };
 
+  // Oldingi buyurtmani o'sha miqdorlar bilan savatga qaytaradi (omborda qolgani bilan cheklanadi)
   const handleReorder = (order: Order) => {
-    order.items.forEach((item) => {
-      const p = products.find((prod) => prod.id === item.productId);
-      if (p) addToCart(p);
-    });
+    const missing: string[] = [];
+    const next = cart.map((c) => ({ ...c }));
+    {
+      order.items.forEach((item) => {
+        const p = availableProducts.find((prod) => prod.id === item.productId);
+        if (!p) {
+          missing.push(item.productName);
+          return;
+        }
+        const stock = getTotalStock(p, selectedBranch?.id);
+        const existing = next.find((c) => c.product.id === p.id && !c.selectedSize && !c.selectedColor);
+        const wanted = Math.max(1, Number(item.quantity) || 1);
+        if (existing) {
+          existing.quantity = Math.min(stock, existing.quantity + wanted);
+        } else {
+          next.push({ product: p, quantity: Math.min(stock, wanted) });
+        }
+      });
+    }
+    setCart(next.filter((c) => c.quantity > 0));
+    setCartNotice(missing.length > 0 ? `Omborda tugagan: ${missing.join(', ')}` : null);
     setActiveTab('cart');
   };
 
@@ -865,7 +919,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     { id: 'ai', label: 'AI Maslahat', icon: Bot },
     {
       id: 'orders',
-      label: 'Zakazlar',
+      label: 'Buyurtmalar',
       icon: Clock,
       isActiveCheck: (t) => t === 'orders' || t === 'order_success',
     },
@@ -949,7 +1003,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                   initial={{ scale: 0.55, opacity: 0 }}
                   animate={{ scale: 1, opacity: 1 }}
                   transition={{ type: 'spring', stiffness: 220, damping: 18, delay: 0.08 }}
-                  className="relative w-24 h-24 rounded-full bg-white p-1 ring-2 ring-red-600/90 shadow-2xl shadow-red-600/25 overflow-hidden"
+                  className="relative w-24 h-24 rounded-full bg-white p-1 ring-2 ring-red-600/90 shadow-2xl shadow-[#C8102E]/25 overflow-hidden"
                 >
                   <img
                     src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
@@ -995,7 +1049,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       </AnimatePresence>
 
       {/* 1. COMPACT PINNED TOP BAR (Respects <= 15% mobile sticky cap) */}
-      <header className="sticky top-0 z-30 shrink-0 bg-[#111318] text-white border-b border-white/10 shadow-sm">
+      <header className="sticky top-0 z-30 shrink-0 bg-[#1E1E1E] text-white border-b border-white/10 shadow-sm">
         <div className="max-w-5xl mx-auto px-3.5 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <motion.button
@@ -1031,7 +1085,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                   setSelectedBranch(found);
                 }}
                 aria-label="Filialni tanlash"
-                className="bg-[#1B1F27] text-neutral-100 text-[11px] font-bold px-2.5 py-2 min-h-[40px] rounded-xl border border-white/10 focus:outline-none focus:border-red-600 max-w-[130px] truncate"
+                className="bg-[#1B1F27] text-neutral-100 text-[11px] font-bold px-2.5 py-2 min-h-[40px] rounded-xl border border-white/10 focus:outline-none focus:border-[#C8102E] max-w-[130px] truncate"
               >
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -1044,7 +1098,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
             <motion.button
               whileTap={{ scale: 0.92 }}
               onClick={() => setIsGuideModalOpen(true)}
-              className="min-h-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 text-[11px] font-bold transition-colors cursor-pointer"
+              className="min-h-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-[#C8102E]/20 hover:bg-[#C8102E] text-red-300 hover:text-white border border-red-500/30 text-[11px] font-bold transition-colors cursor-pointer"
               title="Qo'llanma video"
             >
               <Film className="w-3.5 h-3.5" />
@@ -1054,7 +1108,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
             <motion.button
               whileTap={{ scale: 0.92 }}
               onClick={() => loadData(false)}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#1B1F27] hover:bg-red-600 text-neutral-200 hover:text-white border border-white/10 transition-colors cursor-pointer"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#1B1F27] hover:bg-[#C8102E] text-neutral-200 hover:text-white border border-white/10 transition-colors cursor-pointer"
               title="Katalogni yangilash"
               aria-label="Katalogni yangilash"
             >
@@ -1079,7 +1133,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                 className="p-3 sm:p-5 space-y-4"
               >
                 {/* Company Info & Contact Phone Banner */}
-                <div className="bg-[#111318] text-white rounded-2xl p-4 border border-neutral-800 relative overflow-hidden shadow-sm">
+                <div className="bg-[#1E1E1E] text-white rounded-2xl p-4 border border-neutral-800 relative overflow-hidden shadow-sm">
                   <div
                     aria-hidden="true"
                     className="absolute -right-8 -top-8 w-36 h-36 rounded-full pointer-events-none"
@@ -1102,7 +1156,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       <motion.a
                         whileTap={{ scale: 0.96 }}
                         href={contactPhoneHref}
-                        className="self-start sm:self-center min-h-[44px] bg-red-600 hover:bg-red-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors whitespace-nowrap shrink-0 shadow-md shadow-red-600/20"
+                        className="self-start sm:self-center min-h-[44px] bg-[#C8102E] hover:bg-[#A50D26] text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors whitespace-nowrap shrink-0 shadow-md shadow-[#C8102E]/20"
                       >
                         <PhoneCall className="w-4 h-4 shrink-0" />
                         <div className="text-left leading-tight">
@@ -1121,33 +1175,32 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                 {/* Partner Brands Animated Carousel */}
                 <PartnerBrandsCarousel
                   brands={partnerBrands}
-                  onSelectBrand={(name) => {
+                  selectedBrandId={selectedBrandId}
+                  onSelectBrand={(id) => {
+                    setSelectedBrandId(id);
                     setSelectedCategory('all');
-                    setSearchQuery(name);
+                    setSearchQuery('');
                   }}
                 />
 
-                {/* Quick Phone + Search Controls */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div className="bg-white px-3 py-2 min-h-[44px] rounded-xl border border-neutral-200 flex items-center justify-between text-xs gap-2 focus-within:border-red-600 transition-colors">
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <Smartphone className="w-4 h-4 text-red-600 shrink-0" />
-                      <input
-                        type="text"
-                        value={customerPhone}
-                        onChange={(e) => {
-                          setCustomerPhone(e.target.value);
-                          localStorage.setItem('tg_user_phone', e.target.value);
-                        }}
-                        placeholder="Do'kon telefon raqami (+998...)"
-                        className="bg-transparent font-mono font-bold text-neutral-900 focus:outline-none w-full tabular-nums"
-                      />
-                    </div>
-                    <span className="text-[11px] text-neutral-500 font-semibold whitespace-nowrap shrink-0">
-                      Hamkor
+                {selectedBrand && (
+                  <div className="flex items-center justify-between gap-2 bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs">
+                    <span className="font-bold text-neutral-800 truncate">
+                      Brend: <span className="text-[#C8102E]">{selectedBrand.name}</span> · {brandScopedProducts.length} ta mahsulot
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBrandId(null)}
+                      className="shrink-0 font-bold text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                    >
+                      Bekor qilish
+                    </button>
                   </div>
+                )}
 
+                {/* Quick Phone + Search Controls */}
+                {/* Qidiruv + skaner (telefon raqami endi faqat Savat/Profilda so'raladi) */}
+                <div>
                   <div className="relative flex items-center gap-1.5">
                     <div className="relative flex-1 flex items-center">
                       <Search className="w-4 h-4 absolute left-3.5 text-neutral-400 pointer-events-none" />
@@ -1159,7 +1212,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           setSearchQuery(e.target.value);
                           if (scanFeedback) setScanFeedback(null);
                         }}
-                        className="w-full min-h-[44px] bg-white text-xs font-medium text-neutral-900 pl-9 pr-9 py-2 rounded-xl border border-neutral-200 focus:outline-none focus:border-red-600 transition-colors"
+                        className="w-full min-h-[44px] bg-white text-xs font-medium text-neutral-900 pl-9 pr-9 py-2 rounded-xl border border-neutral-200 focus:outline-none focus:border-[#C8102E] transition-colors"
                       />
                       {searchQuery && (
                         <button
@@ -1179,7 +1232,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       whileTap={{ scale: 0.94 }}
                       type="button"
                       onClick={() => setIsQrScannerOpen(true)}
-                      className="min-h-[44px] min-w-[44px] px-3 bg-[#111318] hover:bg-red-600 text-white rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-colors shrink-0 cursor-pointer shadow-xs"
+                      className="min-h-[44px] min-w-[44px] px-3 bg-[#1E1E1E] hover:bg-[#C8102E] text-white rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-colors shrink-0 cursor-pointer shadow-xs"
                       title="QR kod / shtrix-kodni skanerlash"
                       aria-label="QR kod skanerlash"
                     >
@@ -1220,10 +1273,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       <motion.span
                         layoutId="activeCategoryBg"
                         transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                        className="absolute inset-0 bg-red-600 rounded-xl shadow-sm shadow-red-600/20"
+                        className="absolute inset-0 bg-[#C8102E] rounded-xl shadow-sm shadow-[#C8102E]/20"
                       />
                     )}
-                    <span className="relative z-10 tabular-nums">Barchasi ({availableProducts.length})</span>
+                    <span className="relative z-10 tabular-nums">Hammasi ({brandScopedProducts.length})</span>
                   </button>
 
                   {visibleCategories.map((c) => {
@@ -1242,7 +1295,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           <motion.span
                             layoutId="activeCategoryBg"
                             transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                            className="absolute inset-0 bg-red-600 rounded-xl shadow-sm shadow-red-600/20"
+                            className="absolute inset-0 bg-[#C8102E] rounded-xl shadow-sm shadow-[#C8102E]/20"
                           />
                         )}
                         <span className="relative z-10">{c.nameUz}</span>
@@ -1253,7 +1306,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
 
                 {loadError && (
                   <div className="bg-red-50 border border-red-200 text-red-800 p-3.5 rounded-2xl text-xs font-semibold flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                    <AlertTriangle className="w-4 h-4 text-[#C8102E] shrink-0" />
                     <span>{loadError}</span>
                   </div>
                 )}
@@ -1288,8 +1341,18 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     </p>
                   </div>
                 ) : (
+                  <div className="space-y-5">
+                  {productGroups.map((group) => (
+                  <section key={group.id} className="space-y-2.5">
+                    {group.title && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <h3 className="text-sm font-extrabold text-neutral-900">{group.title}</h3>
+                        <span className="text-[11px] font-bold text-neutral-400 tabular-nums">{group.items.length}</span>
+                        <div className="flex-1 h-px bg-neutral-200" />
+                      </div>
+                    )}
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-                    {filteredProducts.map((p, index) => {
+                    {group.items.map((p, index) => {
                       const qtyInCart = getItemQtyInCart(p.id);
                       const stock = getTotalStock(p, selectedBranch?.id);
                       const isOutOfStock = stock <= 0;
@@ -1313,7 +1376,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           }`}
                         >
                           {p.isPromotional && !isOutOfStock && (
-                            <span className="absolute top-3 left-3 bg-red-600 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md z-10 tracking-wide">
+                            <span className="absolute top-3 left-3 bg-[#C8102E] text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md z-10 tracking-wide">
                               AKSIYA
                             </span>
                           )}
@@ -1346,9 +1409,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                               )}
                             </div>
 
-                            {p.sku && (
-                              <div className="text-[10px] text-neutral-400 font-mono tabular-nums truncate mb-0.5">
-                                {p.sku}
+                            {p.brand && (
+                              <div className="text-[10px] text-neutral-500 font-bold uppercase tracking-wide truncate mb-0.5">
+                                {p.brand}
                               </div>
                             )}
 
@@ -1362,13 +1425,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           </div>
 
                           <div className="mt-auto pt-2 border-t border-neutral-100">
-                            <div className="flex items-baseline justify-between gap-1 mb-2">
-                              <span className="text-sm font-extrabold text-neutral-950 font-mono tabular-nums truncate">
-                                {(p.discountPrice || p.price).toLocaleString()} <span className="text-[11px] font-bold">UZS</span>
-                              </span>
-                              <span className="text-[10px] text-neutral-500 font-medium shrink-0">
-                                /{p.unit || 'dona'}
-                              </span>
+                            <div className="mb-2 leading-tight">
+                              <div className="text-[15px] font-extrabold text-neutral-950 tabular-nums whitespace-nowrap">
+                                {(p.discountPrice || p.price).toLocaleString('ru-RU')} <span className="text-[11px] font-bold">so&apos;m</span>
+                              </div>
+                              <div className="text-[10px] text-neutral-500 font-medium">1 {p.unit || 'dona'} uchun</div>
                             </div>
 
                             {isOutOfStock ? (
@@ -1390,7 +1451,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                                     addToCart(p);
                                   }
                                 }}
-                                className="w-full min-h-[40px] bg-[#111318] hover:bg-red-600 text-white font-bold py-2 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                                className="w-full min-h-[40px] bg-[#1E1E1E] hover:bg-[#C8102E] text-white font-bold py-2 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                               >
                                 <Plus className="w-4 h-4 stroke-[2.5]" />
                                 <span>{hasVariants ? 'Tanlash' : 'Savatga'}</span>
@@ -1407,7 +1468,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                                       cart.find((i) => i.product.id === p.id)?.selectedColor
                                     )
                                   }
-                                  className="w-8 h-8 bg-white text-neutral-800 rounded-lg flex items-center justify-center font-bold text-sm border border-neutral-200 hover:text-red-600 cursor-pointer"
+                                  className="w-8 h-8 bg-white text-neutral-800 rounded-lg flex items-center justify-center font-bold text-sm border border-neutral-200 hover:text-[#C8102E] cursor-pointer"
                                   aria-label="Kamaytirish"
                                 >
                                   <Minus className="w-3.5 h-3.5" />
@@ -1424,7 +1485,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                                 <motion.button
                                   whileTap={{ scale: 0.88 }}
                                   onClick={() => addToCart(p)}
-                                  className="w-8 h-8 bg-red-600 text-white rounded-lg flex items-center justify-center font-bold text-sm hover:bg-red-700 cursor-pointer"
+                                  className="w-8 h-8 bg-[#C8102E] text-white rounded-lg flex items-center justify-center font-bold text-sm hover:bg-[#A50D26] cursor-pointer"
                                   aria-label="Ko'paytirish"
                                 >
                                   <Plus className="w-3.5 h-3.5" />
@@ -1435,6 +1496,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         </motion.div>
                       );
                     })}
+                  </div>
+                  </section>
+                  ))}
                   </div>
                 )}
               </motion.div>
@@ -1452,13 +1516,13 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
               >
                 <div className="flex items-center justify-between pb-2.5 border-b border-neutral-200">
                   <h2 className="font-extrabold text-base text-neutral-900 flex items-center gap-2">
-                    <ShoppingBag className="w-5 h-5 text-red-600" />
+                    <ShoppingBag className="w-5 h-5 text-[#C8102E]" />
                     <span>Savat va Rasmiylashtirish</span>
                   </h2>
                   {cart.length > 0 && (
                     <button
                       onClick={() => setCart([])}
-                      className="min-h-[40px] px-2.5 text-xs text-red-600 hover:bg-red-50 rounded-xl flex items-center gap-1 font-bold transition-colors cursor-pointer"
+                      className="min-h-[40px] px-2.5 text-xs text-[#C8102E] hover:bg-red-50 rounded-xl flex items-center gap-1 font-bold transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Tozalash</span>
@@ -1475,7 +1539,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     <motion.button
                       whileTap={{ scale: 0.96 }}
                       onClick={() => setActiveTab('catalog')}
-                      className="min-h-[44px] bg-red-600 hover:bg-red-700 text-white font-bold px-6 py-2.5 rounded-xl text-xs transition-colors cursor-pointer"
+                      className="min-h-[44px] bg-[#C8102E] hover:bg-[#A50D26] text-white font-bold px-6 py-2.5 rounded-xl text-xs transition-colors cursor-pointer"
                     >
                       Katalogga o&apos;tish
                     </motion.button>
@@ -1485,7 +1549,14 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     <div className="space-y-2">
                       <h3 className="text-xs font-bold text-neutral-700">Tanlangan mahsulotlar:</h3>
                       <AnimatePresence>
-                        {cart.map((item, idx) => {
+                        {[...cart]
+                          .sort(
+                            (a, b) =>
+                              (categoryOrder.get(a.product.categoryId) ?? 9999) -
+                                (categoryOrder.get(b.product.categoryId) ?? 9999) ||
+                              a.product.nameUz.localeCompare(b.product.nameUz)
+                          )
+                          .map((item, idx) => {
                           const imgSrc = failedImages[item.product.id] ? '' : getAutoProductImage(item.product);
                           return (
                             <motion.div
@@ -1513,20 +1584,23 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                                 </div>
                               )}
                               <div className="flex-1 min-w-0">
-                                <h4 className="text-xs font-bold text-neutral-900 truncate">{item.product.nameUz}</h4>
+                                <h4 className="text-xs font-bold text-neutral-900 line-clamp-2 leading-snug">{item.product.nameUz}</h4>
+                                <div className="text-[10px] text-neutral-500 font-semibold">
+                                  {categories.find((c) => c.id === item.product.categoryId)?.nameUz || 'Boshqa'}
+                                </div>
                                 {(item.selectedSize || item.selectedColor) && (
                                   <div className="text-[11px] text-neutral-500">
                                     {[item.selectedSize, item.selectedColor].filter(Boolean).join(' · ')}
                                   </div>
                                 )}
-                                <p className="text-xs text-red-600 font-extrabold font-mono tabular-nums mt-0.5">
-                                  {((item.product.discountPrice || item.product.price) * item.quantity).toLocaleString()} UZS
+                                <p className="text-xs text-[#C8102E] font-extrabold font-mono tabular-nums mt-0.5">
+                                  {((item.product.discountPrice || item.product.price) * item.quantity).toLocaleString('ru-RU')} so&apos;m
                                 </p>
                               </div>
                               <div className="flex items-center gap-2 bg-neutral-100 p-1 rounded-xl border border-neutral-200">
                                 <button
                                   onClick={() => updateCartQty(item.product.id, -1, item.selectedSize, item.selectedColor)}
-                                  className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-neutral-700 hover:text-red-600 border border-neutral-200 cursor-pointer"
+                                  className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-neutral-700 hover:text-[#C8102E] border border-neutral-200 cursor-pointer"
                                   aria-label="Kamaytirish"
                                 >
                                   <Minus className="w-3.5 h-3.5" />
@@ -1536,7 +1610,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                                 </span>
                                 <button
                                   onClick={() => addToCart(item.product, item.selectedSize, item.selectedColor)}
-                                  className="w-8 h-8 bg-red-600 text-white rounded-lg flex items-center justify-center hover:bg-red-700 cursor-pointer"
+                                  className="w-8 h-8 bg-[#C8102E] text-white rounded-lg flex items-center justify-center hover:bg-[#A50D26] cursor-pointer"
                                   aria-label="Ko'paytirish"
                                 >
                                   <Plus className="w-3.5 h-3.5" />
@@ -1553,12 +1627,12 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       <div className="bg-neutral-50 p-3 rounded-2xl border border-neutral-200 space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-extrabold text-neutral-900 flex items-center gap-1.5">
-                            <MapPin className="w-4 h-4 text-red-600" />
+                            <MapPin className="w-4 h-4 text-[#C8102E]" />
                             <span>Do&apos;kon Geolokatsiyasi (GPS)</span>
                           </span>
                           <span
                             className={`text-[11px] font-bold ${
-                              systemSettings.isGeolocationRequiredForClient ? 'text-red-600' : 'text-neutral-500'
+                              systemSettings.isGeolocationRequiredForClient ? 'text-[#C8102E]' : 'text-neutral-500'
                             }`}
                           >
                             {systemSettings.isGeolocationRequiredForClient ? 'Majburiy' : 'Ixtiyoriy'}
@@ -1590,7 +1664,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             type="button"
                             onClick={handleGetGpsLocation}
                             disabled={isGettingGps}
-                            className="w-full min-h-[44px] bg-[#111318] hover:bg-neutral-800 text-white font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                            className="w-full min-h-[44px] bg-[#1E1E1E] hover:bg-neutral-800 text-white font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                           >
                             <MapPin className="w-4 h-4 text-red-500" />
                             <span>{isGettingGps ? 'Aniqlanmoqda...' : 'Mening Joylashuvimni Aniqlash (GPS)'}</span>
@@ -1612,12 +1686,12 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                                   value={manualLocationLink}
                                   onChange={(e) => setManualLocationLink(e.target.value)}
                                   placeholder="Google/Apple/Yandex Maps havola yoki 41.00, 71.67"
-                                  className="flex-1 min-w-0 bg-neutral-50 border border-neutral-300 rounded-lg px-2.5 py-2 text-[11px] font-medium text-neutral-900 focus:outline-none focus:border-red-600"
+                                  className="flex-1 min-w-0 bg-neutral-50 border border-neutral-300 rounded-lg px-2.5 py-2 text-[11px] font-medium text-neutral-900 focus:outline-none focus:border-[#C8102E]"
                                 />
                                 <button
                                   type="button"
                                   onClick={handleApplyManualLocationLink}
-                                  className="bg-[#111318] hover:bg-neutral-800 text-white text-[11px] font-bold px-3 py-2 rounded-lg shrink-0 min-h-[36px] cursor-pointer"
+                                  className="bg-[#1E1E1E] hover:bg-neutral-800 text-white text-[11px] font-bold px-3 py-2 rounded-lg shrink-0 min-h-[36px] cursor-pointer"
                                 >
                                   Saqlash
                                 </button>
@@ -1640,7 +1714,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             localStorage.setItem('tg_user_name', e.target.value);
                           }}
                           placeholder="Do'kon nomi yoki ismingiz"
-                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-red-600 font-bold"
+                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-[#C8102E] font-bold"
                         />
                       </div>
 
@@ -1657,7 +1731,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             localStorage.setItem('tg_user_phone', e.target.value);
                           }}
                           placeholder="+998 90 ..."
-                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-red-600 font-mono font-bold tabular-nums"
+                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-[#C8102E] font-mono font-bold tabular-nums"
                         />
                       </div>
 
@@ -1674,7 +1748,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             localStorage.setItem('tg_user_address', e.target.value);
                           }}
                           placeholder="Shahar/tuman, ko'cha, mo'ljal"
-                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-red-600 font-medium"
+                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-[#C8102E] font-medium"
                         />
                       </div>
 
@@ -1692,7 +1766,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                               onClick={() => setPaymentMethod(pm.id as PaymentMethod)}
                               className={`py-2 min-h-[42px] rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
                                 paymentMethod === pm.id
-                                  ? 'bg-red-600 text-white border-red-600'
+                                  ? 'bg-[#C8102E] text-white border-[#C8102E]'
                                   : 'bg-neutral-50 text-neutral-700 border-neutral-200 hover:border-neutral-300'
                               }`}
                             >
@@ -1709,20 +1783,26 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           value={orderComment}
                           onChange={(e) => setOrderComment(e.target.value)}
                           placeholder="Qo'shimcha ma'lumot..."
-                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-2.5 rounded-xl border border-neutral-300 focus:outline-none focus:border-red-600"
+                          className="w-full bg-neutral-50 text-xs text-neutral-900 p-2.5 rounded-xl border border-neutral-300 focus:outline-none focus:border-[#C8102E]"
                         />
                       </div>
                     </div>
 
-                    {finalCartTotal < systemSettings.minOrderAmountClient && (
-                      <div className="bg-amber-50 border border-amber-300 text-amber-900 p-3 rounded-2xl text-xs font-bold space-y-1">
+                    {minOrderAmount > 0 && finalCartTotal < minOrderAmount && (
+                      <div className="bg-amber-50 border border-amber-300 text-amber-900 p-3 rounded-2xl text-xs font-bold space-y-2">
                         <div className="flex items-center gap-1.5 font-extrabold text-amber-950">
                           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                          <span>Minimal Buyurtma Limiti:</span>
+                          <span>
+                            Minimal buyurtma {minOrderAmount.toLocaleString('ru-RU')} so&apos;m — yana{' '}
+                            {(minOrderAmount - finalCartTotal).toLocaleString('ru-RU')} so&apos;m qo&apos;shing
+                          </span>
                         </div>
-                        <p className="text-[11px] font-medium text-amber-800">
-                          Minimal buyurtma summasi: <strong>{systemSettings.minOrderAmountClient.toLocaleString()} UZS</strong>.
-                        </p>
+                        <div className="h-2 rounded-full bg-amber-200 overflow-hidden">
+                          <div
+                            className="h-full bg-amber-500 rounded-full transition-all"
+                            style={{ width: `${Math.min(100, Math.round((finalCartTotal / minOrderAmount) * 100))}%` }}
+                          />
+                        </div>
                       </div>
                     )}
 
@@ -1754,7 +1834,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         <span className="font-bold tabular-nums">{cartSubtotal.toLocaleString()} UZS</span>
                       </div>
                       {discountAmount > 0 && (
-                        <div className="flex justify-between text-red-600 font-bold tabular-nums">
+                        <div className="flex justify-between text-[#C8102E] font-bold tabular-nums">
                           <span>Chegirma:</span>
                           <span>-{discountAmount.toLocaleString()} UZS</span>
                         </div>
@@ -1779,7 +1859,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             type="checkbox"
                             checked={isTermsAccepted}
                             onChange={(e) => setIsTermsAccepted(e.target.checked)}
-                            className="mt-0.5 w-4 h-4 accent-red-600 rounded border-neutral-400 shrink-0 cursor-pointer"
+                            className="mt-0.5 w-4 h-4 accent-[#C8102E] rounded border-neutral-400 shrink-0 cursor-pointer"
                           />
                           <span className="text-xs font-extrabold text-neutral-900 leading-tight">
                             Shartlar bilan tanishdim va roziman (*)
@@ -1797,14 +1877,16 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     <motion.button
                       whileTap={{ scale: 0.98 }}
                       onClick={handlePlaceOrder}
-                      disabled={isPlacingOrder}
-                      className="w-full min-h-[48px] bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-black text-sm py-3.5 rounded-2xl shadow-lg shadow-red-600/20 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                      disabled={isPlacingOrder || (minOrderAmount > 0 && finalCartTotal < minOrderAmount)}
+                      className="w-full min-h-[48px] bg-[#C8102E] hover:bg-[#A50D26] disabled:bg-neutral-400 disabled:shadow-none disabled:cursor-not-allowed text-white font-black text-sm py-3.5 rounded-2xl shadow-lg shadow-[#C8102E]/20 flex items-center justify-center gap-2 transition-colors cursor-pointer"
                     >
                       <CheckCircle2 className="w-5 h-5 stroke-[2.5]" />
                       <span>
                         {isPlacingOrder
                           ? 'Yuborilmoqda...'
-                          : `BUYURTMANI TASDIQLASH (${finalCartTotal.toLocaleString()} UZS)`}
+                          : minOrderAmount > 0 && finalCartTotal < minOrderAmount
+                          ? `Minimal summa: ${minOrderAmount.toLocaleString('ru-RU')} so'm`
+                          : `BUYURTMA BERISH · ${finalCartTotal.toLocaleString('ru-RU')} so'm`}
                       </span>
                     </motion.button>
                   </>
@@ -1822,12 +1904,12 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                 transition={{ duration: 0.25, ease: EASE_OUT_EXPO }}
                 className="p-4 sm:p-5 max-w-xl mx-auto space-y-4"
               >
-                <div className="bg-[#111318] border border-neutral-800 p-6 rounded-3xl text-center space-y-3 shadow-lg text-white">
+                <div className="bg-[#1E1E1E] border border-neutral-800 p-6 rounded-3xl text-center space-y-3 shadow-lg text-white">
                   <motion.div
                     initial={{ scale: 0 }}
                     animate={{ scale: 1 }}
                     transition={{ type: 'spring', stiffness: 260, damping: 16 }}
-                    className="w-16 h-16 bg-red-600 text-white rounded-full flex items-center justify-center mx-auto font-bold shadow-lg shadow-red-600/30"
+                    className="w-16 h-16 bg-[#C8102E] text-white rounded-full flex items-center justify-center mx-auto font-bold shadow-lg shadow-[#C8102E]/30"
                   >
                     <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="3">
                       <motion.path
@@ -1857,7 +1939,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-neutral-500">Jami summa:</span>
-                      <span className="text-red-600 font-bold font-mono tabular-nums">
+                      <span className="text-[#C8102E] font-bold font-mono tabular-nums">
                         {activeOrder.finalTotal.toLocaleString()} UZS
                       </span>
                     </div>
@@ -1869,7 +1951,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         href={`tel:${activeOrder.courierPhone}`}
                         className="flex-1 min-h-[44px] bg-neutral-100 hover:bg-neutral-200 border border-neutral-300 text-neutral-900 text-xs font-bold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
                       >
-                        <PhoneCall className="w-3.5 h-3.5 text-red-600" />
+                        <PhoneCall className="w-3.5 h-3.5 text-[#C8102E]" />
                         <span>Kuryerga tel</span>
                       </a>
                     )}
@@ -1887,7 +1969,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                 <motion.button
                   whileTap={{ scale: 0.98 }}
                   onClick={() => setActiveTab('catalog')}
-                  className="w-full min-h-[48px] bg-red-600 hover:bg-red-700 text-white font-bold text-xs py-3 rounded-2xl shadow-md cursor-pointer"
+                  className="w-full min-h-[48px] bg-[#C8102E] hover:bg-[#A50D26] text-white font-bold text-xs py-3 rounded-2xl shadow-md cursor-pointer"
                 >
                   Katalogga qaytish
                 </motion.button>
@@ -1904,9 +1986,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                 transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
                 className="p-3.5 sm:p-5 max-w-2xl mx-auto space-y-3 flex flex-col"
               >
-                <div className="bg-[#111318] text-white p-3.5 rounded-2xl border border-neutral-800 flex items-center justify-between gap-3">
+                <div className="bg-[#1E1E1E] text-white p-3.5 rounded-2xl border border-neutral-800 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#C8102E] text-white flex items-center justify-center shrink-0">
                       <Bot className="w-5 h-5" />
                     </div>
                     <div className="min-w-0">
@@ -1971,7 +2053,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         <div
                           className={`p-3 rounded-2xl text-xs leading-relaxed ${
                             msg.role === 'user'
-                              ? 'bg-[#111318] text-white ml-8 font-medium'
+                              ? 'bg-[#1E1E1E] text-white ml-8 font-medium'
                               : msg.isError
                               ? 'bg-red-50 border border-red-200 text-red-900 mr-4 font-semibold'
                               : 'bg-white border border-neutral-200 text-neutral-900 mr-4'
@@ -2010,7 +2092,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                                     <button
                                       type="button"
                                       onClick={() => addToCart(rp)}
-                                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold shrink-0 flex items-center gap-1 cursor-pointer"
+                                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#C8102E] hover:bg-[#A50D26] text-white text-[11px] font-bold shrink-0 flex items-center gap-1 cursor-pointer"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
                                       <span>{inCartQty > 0 ? `Savatda (${inCartQty})` : 'Savatga'}</span>
@@ -2030,9 +2112,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       <div className="bg-white border border-neutral-200 text-neutral-600 p-3 rounded-2xl text-xs font-medium mr-8 flex items-center gap-2">
                         <span>Real katalog tekshirilmoqda</span>
                         <span className="inline-flex gap-1">
-                          <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-bounce" />
-                          <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-bounce [animation-delay:0.15s]" />
-                          <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-bounce [animation-delay:0.3s]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#C8102E] animate-bounce" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#C8102E] animate-bounce [animation-delay:0.15s]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#C8102E] animate-bounce [animation-delay:0.3s]" />
                         </span>
                       </div>
                     )}
@@ -2052,13 +2134,13 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     onChange={(e) => setAiInput(e.target.value)}
                     placeholder="Mahsulot yoki narx haqida so'rang..."
                     disabled={isAiThinking}
-                    className="flex-1 bg-white text-xs text-neutral-900 px-3.5 py-2.5 min-h-[44px] rounded-xl border border-neutral-300 focus:outline-none focus:border-red-600"
+                    className="flex-1 bg-white text-xs text-neutral-900 px-3.5 py-2.5 min-h-[44px] rounded-xl border border-neutral-300 focus:outline-none focus:border-[#C8102E]"
                   />
                   <motion.button
                     whileTap={{ scale: 0.94 }}
                     type="submit"
                     disabled={isAiThinking || !aiInput.trim()}
-                    className="min-h-[44px] min-w-[44px] bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-xl flex items-center justify-center px-3.5 transition-colors cursor-pointer"
+                    className="min-h-[44px] min-w-[44px] bg-[#C8102E] hover:bg-[#A50D26] disabled:opacity-50 text-white rounded-xl flex items-center justify-center px-3.5 transition-colors cursor-pointer"
                     aria-label="Yuborish"
                   >
                     <Send className="w-4 h-4" />
@@ -2096,10 +2178,41 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     >
                       <div className="flex justify-between text-xs font-bold text-neutral-900">
                         <span className="font-mono tabular-nums">Buyurtma #{o.orderNumber}</span>
-                        <span className="text-red-600 font-mono tabular-nums">
+                        <span className="text-[#C8102E] font-mono tabular-nums">
                           {o.finalTotal.toLocaleString()} UZS
                         </span>
                       </div>
+
+                      <div className="text-[11px] text-neutral-500 font-semibold">
+                        {o.createdAt ? new Date(o.createdAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}
+                        {' · '}
+                        {o.items?.length || 0} ta mahsulot
+                      </div>
+
+                      {o.orderStatus === 'cancelled' ? (
+                        <div className="text-xs font-bold text-neutral-600 bg-neutral-100 rounded-xl px-3 py-2">Bekor qilingan</div>
+                      ) : (
+                        (() => {
+                          const steps: Array<{ key: string; label: string }> = [
+                            { key: 'pending', label: 'Qabul qilindi' },
+                            { key: 'assembling', label: "Yig'ilmoqda" },
+                            { key: 'in_delivery', label: "Yo'lda" },
+                            { key: 'delivered', label: 'Yetkazildi' },
+                          ];
+                          const rank: Record<string, number> = { pending: 0, accepted: 0, assembling: 1, in_delivery: 2, delivered: 3 };
+                          const current = rank[o.orderStatus] ?? 0;
+                          return (
+                            <div className="flex items-center gap-1">
+                              {steps.map((s, i) => (
+                                <div key={s.key} className="flex-1 min-w-0">
+                                  <div className={`h-1.5 rounded-full ${i <= current ? (i === current && current < 3 ? 'bg-[#C8102E]' : 'bg-emerald-500') : 'bg-neutral-200'}`} />
+                                  <div className={`mt-1 text-[10px] font-bold truncate ${i === current ? 'text-neutral-900' : 'text-neutral-400'}`}>{s.label}</div>
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })()
+                      )}
 
                       <div className="text-xs text-neutral-600">
                         <span>Manzil: {o.deliveryAddress?.address || '-'}</span>
@@ -2108,7 +2221,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       <div className="flex gap-2 pt-1">
                         <button
                           onClick={() => setSelectedTelegramNakladnoyOrder(o)}
-                          className="flex-1 min-h-[42px] bg-[#111318] hover:bg-neutral-800 text-white text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                          className="flex-1 min-h-[42px] bg-[#1E1E1E] hover:bg-neutral-800 text-white text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                         >
                           <FileText className="w-3.5 h-3.5 text-red-500" />
                           <span>Nakladnoy</span>
@@ -2122,10 +2235,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         </button>
                         <button
                           onClick={() => handleReorder(o)}
-                          className="min-h-[42px] min-w-[44px] bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center cursor-pointer"
+                          className="min-h-[42px] bg-[#C8102E] hover:bg-[#A50D26] text-white text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
                           aria-label="Qayta buyurtma berish"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Takrorlash</span>
                         </button>
                       </div>
                     </motion.div>
@@ -2155,7 +2269,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     </div>
                     <div>
                       <h2 className="text-sm font-black text-neutral-900 leading-tight">{customerName}</h2>
-                      <p className="text-xs text-red-600 font-mono font-bold leading-tight tabular-nums mt-0.5">
+                      <p className="text-xs text-[#C8102E] font-mono font-bold leading-tight tabular-nums mt-0.5">
                         {customerPhone || 'Telefon kiritilmagan'}
                       </p>
                     </div>
@@ -2182,7 +2296,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           setCustomerName(e.target.value);
                           localStorage.setItem('tg_user_name', e.target.value);
                         }}
-                        className="w-full bg-neutral-50 border border-neutral-200 rounded-xl p-2.5 font-bold text-neutral-900 text-xs focus:outline-none focus:border-red-600"
+                        className="w-full bg-neutral-50 border border-neutral-200 rounded-xl p-2.5 font-bold text-neutral-900 text-xs focus:outline-none focus:border-[#C8102E]"
                       />
                     </div>
 
@@ -2196,7 +2310,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           localStorage.setItem('tg_user_phone', e.target.value);
                         }}
                         placeholder="+998 90 ..."
-                        className="w-full bg-neutral-50 border border-neutral-200 rounded-xl p-2.5 font-mono font-bold text-neutral-900 text-xs focus:outline-none focus:border-red-600 tabular-nums"
+                        className="w-full bg-neutral-50 border border-neutral-200 rounded-xl p-2.5 font-mono font-bold text-neutral-900 text-xs focus:outline-none focus:border-[#C8102E] tabular-nums"
                       />
                     </div>
                   </div>
@@ -2213,7 +2327,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         localStorage.setItem('tg_user_address', e.target.value);
                       }}
                       placeholder="Do'kon manzili"
-                      className="w-full bg-neutral-50 border border-neutral-200 rounded-xl p-2.5 text-neutral-900 font-medium text-xs focus:outline-none focus:border-red-600"
+                      className="w-full bg-neutral-50 border border-neutral-200 rounded-xl p-2.5 text-neutral-900 font-medium text-xs focus:outline-none focus:border-[#C8102E]"
                     />
                   </div>
                 </div>
@@ -2238,17 +2352,29 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
               <motion.button
                 whileTap={{ scale: 0.98 }}
                 onClick={() => setActiveTab('cart')}
-                className="w-full min-h-[48px] bg-red-600 hover:bg-red-700 text-white font-black py-3 px-4 rounded-2xl shadow-xl shadow-red-600/25 flex items-center justify-between transition-colors border border-red-400/30 cursor-pointer"
+                className="w-full min-h-[48px] bg-[#C8102E] hover:bg-[#A50D26] text-white font-black py-3 px-4 rounded-2xl shadow-xl shadow-[#C8102E]/25 flex items-center justify-between transition-colors border border-red-400/30 cursor-pointer"
               >
-                <div className="flex items-center gap-2.5">
-                  <span className="bg-[#111318] text-white px-2.5 py-0.5 rounded-lg text-xs font-mono font-bold tabular-nums">
-                    {cartTotalItemsCount} dona
-                  </span>
-                  <span className="text-xs font-bold">Savatga o&apos;tish</span>
-                </div>
-                <div className="flex items-center gap-1.5 text-xs font-mono font-bold tabular-nums">
-                  <span>{finalCartTotal.toLocaleString()} UZS</span>
-                  <ArrowRight className="w-4 h-4" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold">🛒 {cartTotalItemsCount} ta · Savatga o&apos;tish</span>
+                    <span className="flex items-center gap-1 text-sm font-black tabular-nums whitespace-nowrap">
+                      {finalCartTotal.toLocaleString('ru-RU')} so&apos;m
+                      <ArrowRight className="w-4 h-4" />
+                    </span>
+                  </div>
+                  {minOrderAmount > 0 && finalCartTotal < minOrderAmount && (
+                    <div className="mt-1.5 text-left">
+                      <div className="h-1.5 rounded-full bg-white/30 overflow-hidden">
+                        <div
+                          className="h-full bg-white rounded-full"
+                          style={{ width: `${Math.min(100, Math.round((finalCartTotal / minOrderAmount) * 100))}%` }}
+                        />
+                      </div>
+                      <div className="text-[10px] font-semibold mt-1 opacity-90">
+                        Minimal buyurtmagacha yana {(minOrderAmount - finalCartTotal).toLocaleString('ru-RU')} so&apos;m
+                      </div>
+                    </div>
+                  )}
                 </div>
               </motion.button>
             </div>
@@ -2257,7 +2383,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       </AnimatePresence>
 
       {/* 4. FIXED PINNED BOTTOM NAVIGATION BAR (Never falls down regardless of catalog length) */}
-      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#111318]/95 backdrop-blur-md border-t border-white/10 pb-[env(safe-area-inset-bottom)]">
+      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#1E1E1E]/95 backdrop-blur-md border-t border-white/10 pb-[env(safe-area-inset-bottom)]">
         <div className="max-w-xl mx-auto grid grid-cols-5 h-16 px-1.5">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -2291,7 +2417,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       initial={{ scale: 0.6 }}
                       animate={{ scale: 1 }}
                       transition={{ type: 'spring', stiffness: 480, damping: 20 }}
-                      className="absolute -top-1.5 -right-2.5 bg-red-600 text-white font-black text-[9px] min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center shadow tabular-nums"
+                      className="absolute -top-1.5 -right-2.5 bg-[#C8102E] text-white font-black text-[9px] min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center shadow tabular-nums"
                     >
                       {item.badge}
                     </motion.span>
@@ -2351,7 +2477,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                 </div>
                 <div className="min-w-0">
                   {selectedProductModal.brand && (
-                    <span className="text-[11px] text-red-600 font-extrabold uppercase tracking-wide block">
+                    <span className="text-[11px] text-[#C8102E] font-extrabold uppercase tracking-wide block">
                       {selectedProductModal.brand}
                     </span>
                   )}
@@ -2375,7 +2501,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         onClick={() => setModalSize(sz)}
                         className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
                           modalSize === sz
-                            ? 'bg-red-600 text-white border-red-600'
+                            ? 'bg-[#C8102E] text-white border-[#C8102E]'
                             : 'bg-neutral-50 text-neutral-800 border-neutral-200 hover:border-neutral-300'
                         }`}
                       >
@@ -2397,7 +2523,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         onClick={() => setModalColor(cl)}
                         className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
                           modalColor === cl
-                            ? 'bg-[#111318] text-white border-[#111318]'
+                            ? 'bg-[#1E1E1E] text-white border-[#1E1E1E]'
                             : 'bg-neutral-50 text-neutral-800 border-neutral-200 hover:border-neutral-300'
                         }`}
                       >
@@ -2416,7 +2542,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
 
               {!isProductInStock(selectedProductModal, selectedBranch?.id) ? (
                 <div className="bg-red-50 border border-red-200 text-red-700 p-2.5 rounded-xl text-xs font-bold flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                  <AlertTriangle className="w-4 h-4 text-[#C8102E] shrink-0" />
                   <span>Hozirda ushbu mahsulot omborda tugagan.</span>
                 </div>
               ) : (
@@ -2439,7 +2565,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                 className={`w-full min-h-[48px] py-3 rounded-2xl font-extrabold text-xs shadow-md flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                   !isProductInStock(selectedProductModal, selectedBranch?.id)
                     ? 'bg-neutral-200 text-neutral-400 cursor-not-allowed border border-neutral-300'
-                    : 'bg-red-600 hover:bg-red-700 text-white shadow-red-600/20'
+                    : 'bg-[#C8102E] hover:bg-[#A50D26] text-white shadow-[#C8102E]/20'
                 }`}
               >
                 <Plus className="w-4 h-4" />
