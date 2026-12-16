@@ -171,6 +171,43 @@ export const ProductManagement: React.FC = () => {
     }
   };
 
+  // Kategoriya rasmi: brauzerda 320px gacha kichraytirib (WEBP), serverga yuboriladi
+  const handleCategoryImage = async (c: Category, file: File | null) => {
+    setIsUpdatingVisibility(true);
+    try {
+      let imageUrl = '';
+      if (file) {
+        if (!/^image\/(png|jpe?g|webp)$/i.test(file.type)) throw new Error('Faqat PNG, JPG yoki WEBP rasm');
+        const src: string = await new Promise((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => resolve(String(fr.result));
+          fr.onerror = () => reject(new Error("Rasmni o'qib bo'lmadi"));
+          fr.readAsDataURL(file);
+        });
+        const img: HTMLImageElement = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = () => reject(new Error("Rasmni ochib bo'lmadi"));
+          im.src = src;
+        });
+        const scale = Math.min(1, 320 / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
+        imageUrl = canvas.toDataURL('image/webp', 0.85);
+        if (!imageUrl.startsWith('data:image/webp')) imageUrl = canvas.toDataURL('image/png');
+      }
+      const updated = await updateCategory(c.id, { imageUrl });
+      setCategories((prev) => prev.map((item) => (item.id === c.id ? updated : item)));
+      setSyncMessage(`"${c.nameUz}" kategoriyasi rasmi ${file ? 'yangilandi' : "olib tashlandi"}.`);
+    } catch (err: any) {
+      setSyncMessage(`Xatolik: ${err?.message || "Rasmni saqlab bo'lmadi"}`);
+    } finally {
+      setIsUpdatingVisibility(false);
+    }
+  };
+
   const handleToggleProductTop = async (p: Product) => {
     setIsUpdatingVisibility(true);
     try {
@@ -683,8 +720,40 @@ export const ProductManagement: React.FC = () => {
                           />
                         </td>
                         <td className="p-2.5 font-bold text-slate-900">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <label
+                              title="Kategoriya rasmi (mijoz panelidagi yumaloq belgi)"
+                              className="relative w-9 h-9 shrink-0 rounded-full border border-slate-300 bg-white overflow-hidden flex items-center justify-center cursor-pointer hover:border-indigo-400"
+                            >
+                              {cat.imageUrl ? (
+                                <img src={cat.imageUrl} alt="" className="w-full h-full object-contain" />
+                              ) : (
+                                <span className="text-[9px] font-bold text-slate-400 leading-none text-center">+ rasm</span>
+                              )}
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                className="hidden"
+                                disabled={isUpdatingVisibility}
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0] || null;
+                                  e.target.value = '';
+                                  if (f) handleCategoryImage(cat, f);
+                                }}
+                              />
+                            </label>
                             <span>{cat.nameUz}</span>
+                            {cat.imageUrl && (
+                              <button
+                                type="button"
+                                disabled={isUpdatingVisibility}
+                                onClick={() => handleCategoryImage(cat, null)}
+                                title="Rasmni olib tashlash"
+                                className="px-1.5 py-0.5 rounded-md text-[10px] font-bold border border-slate-300 text-slate-500 hover:text-rose-700 hover:border-rose-400 cursor-pointer disabled:opacity-50"
+                              >
+                                × rasm
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={isUpdatingVisibility}

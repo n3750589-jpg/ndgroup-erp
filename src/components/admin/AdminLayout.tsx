@@ -563,7 +563,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                     type="text"
                     value={contactPhoneInput}
                     onChange={(e) => setContactPhoneInput(e.target.value)}
-                    placeholder="+998 90 123 45 67"
+                    placeholder="+998 99 362 31 33"
                     className="w-full bg-white p-2.5 rounded-lg border border-slate-300 font-mono font-bold text-slate-900 focus:border-sky-500 focus:outline-none"
                   />
                 </div>

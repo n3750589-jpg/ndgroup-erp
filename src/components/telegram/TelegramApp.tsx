@@ -28,6 +28,7 @@ import {
   Building2,
   Film,
   QrCode,
+  Copy,
 } from 'lucide-react';
 import { Product, Category, Branch, Order, PaymentMethod, SystemSettings, Promotion, PartnerBrand } from '../../types';
 import { getStoreSettings, subscribeStoreSettings, StoreSettings } from '../../utils/storeSettings';
@@ -72,6 +73,9 @@ const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGuideOpen }) => {
   const prefersReducedMotion = useReducedMotion();
+  // Qo'ng'iroq oynasi: Telegram ichida tel: havolasi har doim ham ishlamaydi — raqam, nusxa va Telegram yozish varianti
+  const [callSheet, setCallSheet] = useState<{ phone: string; title: string; telegram?: string } | null>(null);
+  const [callCopied, setCallCopied] = useState(false);
   const [showSplash, setShowSplash] = useState<boolean>(!initialGuideOpen);
   const [isGuideModalOpen, setIsGuideModalOpen] = useState<boolean>(Boolean(initialGuideOpen));
   const [hasGuideVideo, setHasGuideVideo] = useState<boolean>(false);
@@ -139,7 +143,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     companyName: 'Namdistribution group',
     companyInfoText:
       "Namangan va vodiy bo'ylab ulgurji savdo hamda tezkor distributsiya xizmati. Sifatli mahsulotlarni to'g'ridan-to'g'ri ombordan qulay narxlarda yetkazib beramiz.",
-    contactPhone: '+998 90 123 45 67',
+    contactPhone: '+998 99 362 31 33',
   });
   const [gpsLocation, setGpsLocation] = useState<{ lat: number; lng: number } | null>(() => {
     try {
@@ -1017,11 +1021,107 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   const companyInfo =
     systemSettings.companyInfoText?.trim() ||
     "Namangan va vodiy bo'ylab ulgurji savdo hamda tezkor distributsiya xizmati.";
-  const contactPhone = systemSettings.contactPhone?.trim() || '';
+  // Savdo bo'limi raqami (admin sozlamasida bo'lmasa — rasmiy savdo bo'limi raqami)
+  const rawContactPhone = systemSettings.contactPhone?.trim() || '';
+  const contactPhone =
+    rawContactPhone && !/^\+?998\s?90\s?123\s?45\s?67$/.test(rawContactPhone) ? rawContactPhone : '+998 99 362 31 33';
+  const openSalesCall = () =>
+    setCallSheet({ phone: contactPhone, title: "Savdo bo'limi", telegram: 'https://t.me/ndGroupadmin' });
   const contactPhoneHref = contactPhone ? `tel:${contactPhone.replace(/[^\d+]/g, '')}` : '';
 
   return (
     <div className="relative flex flex-col h-dvh w-full bg-[#F5F6F8] text-neutral-900 font-sans overflow-hidden">
+      <AnimatePresence>
+        {callSheet && (
+          <motion.div
+            key="call-sheet"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[80] bg-black/50 flex items-end justify-center"
+            onClick={() => {
+              setCallSheet(null);
+              setCallCopied(false);
+            }}
+          >
+            <motion.div
+              initial={{ y: 40 }}
+              animate={{ y: 0 }}
+              exit={{ y: 40 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-white rounded-t-3xl p-5 pb-7 space-y-3"
+              role="dialog"
+              aria-label="Qo'ng'iroq qilish"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-neutral-500 uppercase tracking-wide">{callSheet.title}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCallSheet(null);
+                    setCallCopied(false);
+                  }}
+                  className="w-9 h-9 rounded-full bg-neutral-100 flex items-center justify-center cursor-pointer"
+                  aria-label="Yopish"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="text-2xl font-black tabular-nums text-neutral-900 text-center select-all">{callSheet.phone}</div>
+              <a
+                href={`tel:${callSheet.phone.replace(/[^\d+]/g, '')}`}
+                className="w-full min-h-[50px] rounded-2xl bg-[#C8102E] hover:bg-[#A50D26] text-white font-extrabold text-sm flex items-center justify-center gap-2"
+              >
+                <PhoneCall className="w-4 h-4" />
+                Qo&apos;ng&apos;iroq qilish
+              </a>
+              <button
+                type="button"
+                onClick={async () => {
+                  const num = callSheet.phone;
+                  try {
+                    await navigator.clipboard.writeText(num);
+                  } catch {
+                    const ta = document.createElement('textarea');
+                    ta.value = num;
+                    document.body.appendChild(ta);
+                    ta.select();
+                    try {
+                      document.execCommand('copy');
+                    } catch {
+                      /* nusxa olinmadi */
+                    }
+                    ta.remove();
+                  }
+                  setCallCopied(true);
+                }}
+                className="w-full min-h-[46px] rounded-2xl bg-neutral-100 hover:bg-neutral-200 text-neutral-900 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Copy className="w-4 h-4" />
+                {callCopied ? 'Raqam nusxalandi ✓' : 'Raqamni nusxalash'}
+              </button>
+              {callSheet.telegram && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const link = callSheet.telegram as string;
+                    const tgApp = (window as any).Telegram?.WebApp;
+                    if (tgApp?.openTelegramLink && tgApp?.initData) tgApp.openTelegramLink(link);
+                    else window.open(link, '_blank');
+                  }}
+                  className="w-full min-h-[46px] rounded-2xl bg-[#1E1E1E] hover:bg-black text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  Telegram&apos;da yozish
+                </button>
+              )}
+              <p className="text-[11px] text-neutral-500 text-center leading-snug">
+                Qo&apos;ng&apos;iroq ochilmasa, raqamni nusxalab telefoningizdan tering.
+              </p>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {/* 0. DISTINCTIVE CENTERED BRAND SPLASH INTRO */}
       <AnimatePresence>
         {showSplash && (
@@ -1188,10 +1288,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
             )}
 
             {contactPhone && (
-              <motion.a
+              <motion.button
+                type="button"
                 whileTap={{ scale: 0.94 }}
-                href={contactPhoneHref}
-                className="min-h-[40px] px-2.5 py-1 flex items-center gap-1.5 rounded-xl bg-[#C8102E] hover:bg-[#A50D26] text-white transition-colors"
+                onClick={openSalesCall}
+                className="min-h-[40px] px-2.5 py-1 flex items-center gap-1.5 rounded-xl bg-[#C8102E] hover:bg-[#A50D26] text-white transition-colors cursor-pointer"
                 aria-label="Savdo bo'limiga qo'ng'iroq"
               >
                 <PhoneCall className="w-3.5 h-3.5 shrink-0" />
@@ -1199,7 +1300,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                   <span className="block text-[9px] font-semibold text-red-100">Savdo bo&apos;limi</span>
                   <span className="block text-[11px] font-extrabold tabular-nums whitespace-nowrap">{contactPhone.replace(/^\+998\s?/, '')}</span>
                 </span>
-              </motion.a>
+              </motion.button>
             )}
             <motion.button
               whileTap={{ scale: 0.92 }}
@@ -1340,8 +1441,13 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     );
                   };
                   const topBrands = partnerBrands.filter((b) => b.active !== false);
-                  const topCats = visibleCategories.filter((c) => c.isTop);
-                  const otherCats = visibleCategories.filter((c) => !c.isTop);
+                  // Семичка kategoriyasi doim TOP qatorining boshida turadi (egasining talabi)
+                  const isSemichka = (c: Category) => /сем[еи]чк|semi?chk|semechk/i.test(`${c.nameUz || ''} ${c.nameRu || ''}`);
+                  const semichkaCats = visibleCategories.filter(isSemichka);
+                  const topCats = visibleCategories.filter((c) => c.isTop && !isSemichka(c));
+                  const otherCats = visibleCategories.filter((c) => !c.isTop && !isSemichka(c));
+                  const catImg = (c: Category) =>
+                    c.imageUrl || firstImageOf(brandScopedProducts.filter((p) => p.categoryId === c.id));
                   const circle = (opts: {
                     key: string;
                     label: string;
@@ -1414,6 +1520,16 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             setSearchQuery('');
                           },
                         })}
+                        {semichkaCats.map((c) =>
+                          circle({
+                            key: 'sc_' + c.id,
+                            label: c.nameUz,
+                            img: catImg(c),
+                            top: true,
+                            active: selectedCategory === c.id,
+                            onClick: () => setSelectedCategory(selectedCategory === c.id ? 'all' : c.id),
+                          })
+                        )}
                         {hasPromoProducts &&
                           circle({
                             key: 'promo',
@@ -1440,7 +1556,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           circle({
                             key: 'tc_' + c.id,
                             label: c.nameUz,
-                            img: firstImageOf(brandScopedProducts.filter((p) => p.categoryId === c.id)),
+                            img: catImg(c),
                             top: true,
                             active: selectedCategory === c.id,
                             onClick: () => setSelectedCategory(selectedCategory === c.id ? 'all' : c.id),
@@ -1456,7 +1572,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                               circle({
                                 key: 'c_' + c.id,
                                 label: c.nameUz,
-                                img: firstImageOf(brandScopedProducts.filter((p) => p.categoryId === c.id)),
+                                img: catImg(c),
                                 active: selectedCategory === c.id,
                                 onClick: () => setSelectedCategory(selectedCategory === c.id ? 'all' : c.id),
                               })
@@ -2170,13 +2286,14 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
 
                   <div className="flex gap-2">
                     {activeOrder.courierPhone && (
-                      <a
-                        href={`tel:${activeOrder.courierPhone}`}
-                        className="flex-1 min-h-[44px] bg-neutral-100 hover:bg-neutral-200 border border-neutral-300 text-neutral-900 text-xs font-bold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
+                      <button
+                        type="button"
+                        onClick={() => setCallSheet({ phone: activeOrder.courierPhone as string, title: 'Kuryer' })}
+                        className="flex-1 min-h-[44px] bg-neutral-100 hover:bg-neutral-200 border border-neutral-300 text-neutral-900 text-xs font-bold py-2.5 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <PhoneCall className="w-3.5 h-3.5 text-[#C8102E]" />
                         <span>Kuryerga tel</span>
-                      </a>
+                      </button>
                     )}
 
                     <button
@@ -2474,17 +2591,18 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           <RefreshCw className="w-3.5 h-3.5" />
                           <span>Takrorlash</span>
                         </button>
-                        {contactPhone ? (
-                          <a
-                            href={o.courierPhone && o.orderStatus === 'in_delivery' ? `tel:${o.courierPhone.replace(/[^\d+]/g, '')}` : contactPhoneHref}
-                            className="min-h-[42px] bg-neutral-100 hover:bg-neutral-200 text-neutral-900 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5"
-                          >
-                            <PhoneCall className="w-3.5 h-3.5 text-[#C8102E]" />
-                            <span>Bog&apos;lanish</span>
-                          </a>
-                        ) : (
-                          <span />
-                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            o.courierPhone && o.orderStatus === 'in_delivery'
+                              ? setCallSheet({ phone: o.courierPhone, title: 'Kuryer' })
+                              : openSalesCall()
+                          }
+                          className="min-h-[42px] bg-neutral-100 hover:bg-neutral-200 text-neutral-900 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <PhoneCall className="w-3.5 h-3.5 text-[#C8102E]" />
+                          <span>Bog&apos;lanish</span>
+                        </button>
                       </div>
 
                       <div className="flex gap-2">

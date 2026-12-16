@@ -118,7 +118,7 @@ let systemSettings: SystemSettings = {
   companyName: 'Namdistribution group',
   companyInfoText:
     "Namangan va vodiy bo'ylab ulgurji savdo hamda tezkor distributsiya xizmati. Sifatli mahsulotlarni to'g'ridan-to'g'ri ombordan qulay narxlarda yetkazib beramiz.",
-  contactPhone: '+998 90 123 45 67',
+  contactPhone: '+998 99 362 31 33',
   territories,
 };
 
@@ -505,6 +505,10 @@ function applySavedSnapshot(parsed: Record<string, any>) {
   }
   if (parsed.systemSettings && typeof parsed.systemSettings === 'object') {
     systemSettings = { ...systemSettings, ...parsed.systemSettings, territories };
+    // Eski namuna raqam (+998 90 123 45 67) haqiqiy savdo bo'limi raqamiga almashtiriladi
+    if (!systemSettings.contactPhone || /^\+?998\s?90\s?123\s?45\s?67$/.test(String(systemSettings.contactPhone).trim())) {
+      systemSettings.contactPhone = '+998 99 362 31 33';
+    }
   }
   if (parsed.salesDocMeta && typeof parsed.salesDocMeta === 'object') {
     if (typeof parsed.salesDocMeta.baseUrl === 'string' && parsed.salesDocMeta.baseUrl && !salesDocState.baseUrl) {
@@ -1759,6 +1763,10 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
     const existingTopCategoryIds = new Set(
       categories.filter((c) => Boolean(c.isTop)).map((c) => c.id)
     );
+    // Admin yuklagan kategoriya rasmlari sinxronlashdan keyin ham saqlanadi
+    const existingCategoryImages = new Map(
+      categories.filter((c) => Boolean((c as any).imageUrl)).map((c) => [c.id, String((c as any).imageUrl)] as [string, string])
+    );
 
     const activeCategories: Category[] = sdCategories
       .filter((c: any) => c.active !== 'N')
@@ -1773,6 +1781,7 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
           slug: String(c.SD_id),
           isHidden: existingHiddenCategoryIds.has(catId),
           isTop: existingTopCategoryIds.has(catId),
+          ...(existingCategoryImages.has(catId) ? { imageUrl: existingCategoryImages.get(catId) } : {}),
           salesDocId: String(c.SD_id),
           salesDocCode1C: c.code_1C ? String(c.code_1C) : undefined,
         };
@@ -3660,6 +3669,16 @@ app.put('/api/categories/:id', requireAdminAuth, (req, res) => {
     ...(typeof body.isHidden === 'boolean' ? { isHidden: body.isHidden } : {}),
     ...(typeof body.isTop === 'boolean' ? { isTop: body.isTop } : {}),
   };
+  if (typeof body.imageUrl === 'string') {
+    const img = body.imageUrl.trim();
+    if (!img) {
+      delete (categories[idx] as any).imageUrl;
+    } else if ((/^data:image\/(png|jpe?g|webp);base64,/i.test(img) || /^https?:\/\//i.test(img)) && img.length <= 2_000_000) {
+      (categories[idx] as any).imageUrl = img;
+    } else {
+      return res.status(400).json({ error: "Rasm formati noto'g'ri yoki juda katta (PNG/JPG/WEBP, 1.5 MB gacha)" });
+    }
+  }
   addAuditLog(
     'UPDATE_CATEGORY',
     'Inventory',

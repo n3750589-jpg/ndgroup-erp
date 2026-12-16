@@ -302,7 +302,7 @@ export const SystemSettingsModule: React.FC = () => {
                 type="text"
                 value={settings.contactPhone || ''}
                 onChange={(e) => setSettings({ ...settings, contactPhone: e.target.value })}
-                placeholder="+998 90 123 45 67"
+                placeholder="+998 99 362 31 33"
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-slate-900 font-mono font-bold text-xs focus:outline-none focus:border-red-600"
               />
             </div>

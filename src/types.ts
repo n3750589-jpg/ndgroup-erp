@@ -31,6 +31,8 @@ export interface Category {
   isHidden?: boolean;
   /** Admin belgilagan TOP kategoriya — mijoz panelida birinchi qatorda, TOP belgisi bilan */
   isTop?: boolean;
+  /** Admin yuklagan kategoriya rasmi (data:image yoki https) — mijoz panelidagi yumaloq belgida */
+  imageUrl?: string;
   salesDocId?: string;
   salesDocCode1C?: string;
 }

@@ -91,7 +91,7 @@ export const FlyerBuilderModule: React.FC = () => {
         setCategories(cList);
         setSettings(st);
         setPartnerBrands((brands || []).filter((b) => b.active));
-        setFlyerPhone(st?.contactPhone || '+998 90 123 45 67');
+        setFlyerPhone(st?.contactPhone || '+998 99 362 31 33');
 
         if (tgCfg) {
           const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -737,7 +737,7 @@ export const FlyerBuilderModule: React.FC = () => {
                               <div className="flex items-center gap-3 pt-0.5 text-[10px] font-mono font-bold text-white">
                                 <span className="flex items-center gap-1">
                                   <Phone className="w-3 h-3 text-red-400" />
-                                  {flyerPhone || '+998 90 123 45 67'}
+                                  {flyerPhone || '+998 99 362 31 33'}
                                 </span>
                                 {botUsername && (
                                   <>
@@ -863,7 +863,7 @@ export const FlyerBuilderModule: React.FC = () => {
                           <span>
                             {backProducts.length > 0
                               ? `Davomi varaqning orqa tomonida (+${backProducts.length} ta mahsulot) ↻`
-                              : `Murojaat uchun: ${flyerPhone || '+998 90 123 45 67'}`}
+                              : `Murojaat uchun: ${flyerPhone || '+998 99 362 31 33'}`}
                           </span>
                         </div>
                       </section>
@@ -938,7 +938,7 @@ export const FlyerBuilderModule: React.FC = () => {
                               Qanday buyurtma beraman? — Istalgan mahsulot QR kodiga telefon kamerasini qarating!
                             </div>
                             <div className="text-[8.5px] text-neutral-600">
-                              Yordam va ulgurji buyurtmalar uchun: <strong className="text-neutral-900 font-mono">{flyerPhone || '+998 90 123 45 67'}</strong>
+                              Yordam va ulgurji buyurtmalar uchun: <strong className="text-neutral-900 font-mono">{flyerPhone || '+998 99 362 31 33'}</strong>
                               {botUsername ? ` · Telegram: @${botUsername}` : ''}
                             </div>
                           </div>
