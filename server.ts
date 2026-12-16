@@ -2445,6 +2445,98 @@ async function generateContentWithRetry(
   throw lastErr;
 }
 
+async function runWithTransientRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let lastErr: any;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      lastErr = err;
+      const msg = String(err?.message || '');
+      const status = Number(err?.status || err?.code || 0);
+      const isTransient = status === 503 || status === 429 || /503|429|UNAVAILABLE|high demand|overloaded/i.test(msg);
+      if (!isTransient || attempt === maxAttempts) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, attempt * 700));
+    }
+  }
+  throw lastErr;
+}
+
+function toLowerJsonSchema(schema: any): any {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map(toLowerJsonSchema);
+  const out: any = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === 'type' && typeof v === 'string') {
+      out[k] = v.toLowerCase();
+    } else {
+      out[k] = toLowerJsonSchema(v);
+    }
+  }
+  return out;
+}
+
+async function callGeminiText(ai: GoogleGenAI, opts: { model: string; system?: string; prompt: string }): Promise<string> {
+  try {
+    const interaction = await runWithTransientRetry(() =>
+      ai.interactions.create({
+        model: opts.model,
+        input: opts.prompt,
+        ...(opts.system ? { system_instruction: opts.system } : {}),
+        store: false,
+      })
+    );
+    return interaction.output_text || '';
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    const status = Number(err?.status || err?.code || 0);
+    if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+      throw err;
+    }
+    const response = await generateContentWithRetry(ai, {
+      model: opts.model,
+      contents: opts.prompt,
+      ...(opts.system ? { config: { systemInstruction: opts.system } } : {}),
+    });
+    return response.text || '';
+  }
+}
+
+async function callGeminiJson(ai: GoogleGenAI, opts: { model: string; system?: string; prompt: string; geminiSchema?: any }): Promise<any> {
+  try {
+    const interaction = await runWithTransientRetry(() =>
+      ai.interactions.create({
+        model: opts.model,
+        input: opts.prompt,
+        ...(opts.system ? { system_instruction: opts.system } : {}),
+        store: false,
+        response_format: opts.geminiSchema
+          ? { type: 'text', mime_type: 'application/json', schema: toLowerJsonSchema(opts.geminiSchema) }
+          : { type: 'text', mime_type: 'application/json' },
+      })
+    );
+    return extractJsonObject(interaction.output_text || '{}');
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    const status = Number(err?.status || err?.code || 0);
+    if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+      throw err;
+    }
+    const response = await generateContentWithRetry(ai, {
+      model: opts.model,
+      contents: opts.prompt,
+      config: {
+        ...(opts.system ? { systemInstruction: opts.system } : {}),
+        responseMimeType: 'application/json',
+        ...(opts.geminiSchema ? { responseSchema: opts.geminiSchema } : {}),
+      },
+    });
+    return extractJsonObject(response.text || '{}');
+  }
+}
+
 // ================= UNIVERSAL AI PROVAYDER (admin kiritgan kalit bo'yicha) ================= //
 type AiKind = 'gemini' | 'openai' | 'anthropic';
 const AI_PROVIDERS: Record<AiProviderId, { label: string; kind: AiKind; baseUrl: string; prefer: RegExp[] }> = {
@@ -2452,7 +2544,18 @@ const AI_PROVIDERS: Record<AiProviderId, { label: string; kind: AiKind; baseUrl:
     label: 'Google Gemini',
     kind: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    prefer: [/^gemini-2\.5-flash$/i, /^gemini-2\.5-flash-lite$/i, /^gemini-2\.0-flash$/i, /flash-lite/i, /flash/i, /gemini/i],
+    prefer: [
+      /^gemini-3\.5-flash-lite$/i,
+      /^gemini-4-hydrogen$/i,
+      /^gemini-4-argon$/i,
+      /^gemini-4-neon$/i,
+      /^gemini-3\./i,
+      /^gemini-4-/i,
+      /^gemini-2\.5-flash$/i,
+      /flash-lite/i,
+      /flash/i,
+      /gemini/i,
+    ],
   },
   openai: { label: 'OpenAI', kind: 'openai', baseUrl: 'https://api.openai.com/v1', prefer: [/^gpt-4o-mini$/i, /^gpt-4\.1-mini$/i, /^gpt-4o$/i, /^gpt-/i] },
   anthropic: { label: 'Anthropic Claude', kind: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', prefer: [/haiku/i, /sonnet/i, /claude/i] },
@@ -2540,11 +2643,7 @@ async function pingAiModel(provider: AiProviderId, key: string, model: string): 
   const p = AI_PROVIDERS[provider];
   if (p.kind === 'gemini') {
     const ai = getGeminiClient(key);
-    await ai.models.generateContent({
-      model,
-      contents: 'OK',
-      config: { maxOutputTokens: 8 },
-    });
+    await callGeminiText(ai, { model, prompt: 'OK' });
     return;
   }
   if (p.kind === 'anthropic') {
@@ -2584,14 +2683,29 @@ async function pingAiModel(provider: AiProviderId, key: string, model: string): 
 async function detectAiProvider(key: string, preferredModel?: string): Promise<{ provider: AiProviderId; model: string }> {
   const errors: string[] = [];
   for (const provider of guessAiProviders(key)) {
+    let authenticatedList = false;
     try {
-      const models = await listProviderModels(provider, key);
+      let models: string[] = [];
+      try {
+        models = await listProviderModels(provider, key);
+        authenticatedList = true;
+      } catch (listErr: any) {
+        if (provider === 'gemini' && Number(listErr?.status || 0) === 404) {
+          models = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+        } else {
+          throw listErr;
+        }
+      }
+
       const candidates = preferredModel?.trim()
         ? [preferredModel.trim()]
+        : provider === 'gemini'
+        ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', ...models].filter((v, idx, arr) => arr.indexOf(v) === idx).slice(0, 8)
         : [
-            ...models.slice(0, 2),
-            ...(provider === 'openrouter' ? models.filter((m) => /:free$/i.test(m)).slice(0, 2) : []),
+            ...models.slice(0, 3),
+            ...(provider === 'openrouter' ? models.filter((m) => /:free$/i.test(m)).slice(0, 3) : []),
           ].filter((v, idx, arr) => arr.indexOf(v) === idx);
+
       let lastModelErr: any;
       for (const candidate of candidates) {
         try {
@@ -2599,10 +2713,20 @@ async function detectAiProvider(key: string, preferredModel?: string): Promise<{
           return { provider, model: candidate };
         } catch (mErr: any) {
           lastModelErr = mErr;
+          const status = Number(mErr?.status || mErr?.code || 0);
+          if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(String(mErr?.message || ''))) {
+            break;
+          }
         }
+      }
+      if (authenticatedList) {
+        throw new Error(AI_PROVIDERS[provider].label + ': ' + formatAiErrorMessage(lastModelErr));
       }
       throw lastModelErr || new Error(AI_PROVIDERS[provider].label + ': model javob bermadi');
     } catch (err: any) {
+      if (authenticatedList) {
+        throw err;
+      }
       errors.push(String(err?.message || err));
     }
   }
@@ -2644,12 +2768,7 @@ function extractJsonObject(text: string): any {
 async function aiGenerateText(opts: { system: string; prompt: string }): Promise<string> {
   if (!aiConfig.apiKey || !aiConfig.provider) {
     const ai = getGeminiClient();
-    const response = await generateContentWithRetry(ai, {
-      model: 'gemini-4-hydrogen',
-      contents: opts.prompt,
-      config: { systemInstruction: opts.system },
-    });
-    return response.text || '';
+    return callGeminiText(ai, { model: 'gemini-4-hydrogen', system: opts.system, prompt: opts.prompt });
   }
 
   const provider = aiConfig.provider;
@@ -2659,12 +2778,7 @@ async function aiGenerateText(opts: { system: string; prompt: string }): Promise
 
   if (p.kind === 'gemini') {
     const ai = getGeminiClient(key);
-    const response = await generateContentWithRetry(ai, {
-      model: model || 'gemini-2.5-flash',
-      contents: opts.prompt,
-      config: { systemInstruction: opts.system },
-    });
-    return response.text || '';
+    return callGeminiText(ai, { model: model || 'gemini-3.5-flash-lite', system: opts.system, prompt: opts.prompt });
   }
 
   if (p.kind === 'anthropic') {
@@ -2707,12 +2821,12 @@ async function aiGenerateText(opts: { system: string; prompt: string }): Promise
 async function aiGenerateJson(opts: { system: string; prompt: string; geminiSchema?: any }): Promise<any> {
   if (!aiConfig.apiKey || !aiConfig.provider) {
     const ai = getGeminiClient();
-    const response = await generateContentWithRetry(ai, {
+    return callGeminiJson(ai, {
       model: 'gemini-4-hydrogen',
-      contents: opts.prompt,
-      config: { systemInstruction: opts.system, responseMimeType: 'application/json', ...(opts.geminiSchema ? { responseSchema: opts.geminiSchema } : {}) },
+      system: opts.system,
+      prompt: opts.prompt,
+      geminiSchema: opts.geminiSchema,
     });
-    return extractJsonObject(response.text || '{}');
   }
 
   const provider = aiConfig.provider;
@@ -2723,12 +2837,12 @@ async function aiGenerateJson(opts: { system: string; prompt: string; geminiSche
 
   if (p.kind === 'gemini') {
     const ai = getGeminiClient(key);
-    const response = await generateContentWithRetry(ai, {
-      model: model || 'gemini-2.5-flash',
-      contents: opts.prompt,
-      config: { systemInstruction: system, responseMimeType: 'application/json', ...(opts.geminiSchema ? { responseSchema: opts.geminiSchema } : {}) },
+    return callGeminiJson(ai, {
+      model: model || 'gemini-3.5-flash-lite',
+      system,
+      prompt: opts.prompt,
+      geminiSchema: opts.geminiSchema,
     });
-    return extractJsonObject(response.text || '{}');
   }
 
   if (p.kind === 'anthropic') {
@@ -4462,7 +4576,7 @@ app.post('/api/ai/ocr', requireAdminAuth, async (req, res) => {
     } else {
       const useAdminGemini = aiConfig.provider === 'gemini' && aiConfig.apiKey;
       const ai = useAdminGemini ? getGeminiClient(aiConfig.apiKey) : getGeminiClient();
-      const model = useAdminGemini ? aiConfig.model || 'gemini-2.5-flash' : 'gemini-4-hydrogen';
+      const model = useAdminGemini ? aiConfig.model || 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
       const response = await generateContentWithRetry(ai, {
         model,
         contents: {
