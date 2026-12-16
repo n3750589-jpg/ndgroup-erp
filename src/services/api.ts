@@ -17,6 +17,7 @@ import {
   TelegramAdminEntry,
   SalesDocConfigStatus,
   AiConfigStatus,
+  QtyDiscountRule,
 } from '../types';
 
 // In-memory Admin Bearer token (never persisted in localStorage/sessionStorage)
@@ -360,6 +361,26 @@ export async function fetchAktSverka(
 }
 
 // Promotions API
+export async function fetchQtyDiscounts(): Promise<QtyDiscountRule[]> {
+  const res = await apiFetch('/api/qty-discounts');
+  return parseJsonOrThrow(res);
+}
+
+export async function createQtyDiscount(rule: Partial<QtyDiscountRule>): Promise<QtyDiscountRule> {
+  const res = await apiFetch('/api/qty-discounts', { method: 'POST', body: JSON.stringify(rule) });
+  return parseJsonOrThrow(res);
+}
+
+export async function updateQtyDiscount(id: string, rule: Partial<QtyDiscountRule>): Promise<QtyDiscountRule> {
+  const res = await apiFetch(`/api/qty-discounts/${id}`, { method: 'PUT', body: JSON.stringify(rule) });
+  return parseJsonOrThrow(res);
+}
+
+export async function deleteQtyDiscount(id: string): Promise<{ success: boolean }> {
+  const res = await apiFetch(`/api/qty-discounts/${id}`, { method: 'DELETE' });
+  return parseJsonOrThrow(res);
+}
+
 export async function fetchPromotions(): Promise<Promotion[]> {
   const res = await apiFetch('/api/promotions');
   return parseJsonOrThrow(res);

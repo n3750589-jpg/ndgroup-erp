@@ -30,7 +30,7 @@ import {
   QrCode,
   Copy,
 } from 'lucide-react';
-import { Product, Category, Branch, Order, PaymentMethod, SystemSettings, Promotion, PartnerBrand } from '../../types';
+import { Product, Category, Branch, Order, PaymentMethod, SystemSettings, Promotion, PartnerBrand, QtyDiscountRule, calcQtyDiscounts, qtyRuleMatches, isQtyRuleActive } from '../../types';
 import { getStoreSettings, subscribeStoreSettings, StoreSettings } from '../../utils/storeSettings';
 import {
   getAutoProductImage,
@@ -50,6 +50,7 @@ import {
   fetchSettings,
   fetchPromotions,
   fetchPartnerBrands,
+  fetchQtyDiscounts,
   askClientAiConsultant,
   fetchClientSavedProfile,
 } from '../../services/api';
@@ -133,6 +134,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   const [discountAmount, setDiscountAmount] = useState(0);
   const [promoFeedback, setPromoFeedback] = useState<string | null>(null);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [qtyRules, setQtyRules] = useState<QtyDiscountRule[]>([]);
   const [partnerBrands, setPartnerBrands] = useState<PartnerBrand[]>([]);
 
   // System Settings & GPS Location State (strictly real GPS, never faked)
@@ -508,6 +510,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       if (stData) setSystemSettings(stData);
       setPromotions(promosList || []);
       setPartnerBrands(brandsList || []);
+      fetchQtyDiscounts()
+        .then((list) => setQtyRules(Array.isArray(list) ? list : []))
+        .catch(() => setQtyRules([]));
       if (savedProfile) {
         if (typeof savedProfile.hasGuideVideo === 'boolean') {
           setHasGuideVideo(savedProfile.hasGuideVideo);
@@ -799,7 +804,23 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     0
   );
   const deliveryFee = 0;
-  const finalCartTotal = Math.max(0, cartSubtotal - discountAmount + deliveryFee);
+  // Miqdor chegirmalari (admin qo'lda kiritadi; buyurtmada server qayta hisoblaydi)
+  const activeQtyRules = qtyRules.filter((r) => isQtyRuleActive(r));
+  const qtyDisc = calcQtyDiscounts(
+    activeQtyRules,
+    cart.map((c) => ({
+      productId: c.product.id,
+      categoryId: c.product.categoryId,
+      brand: c.product.brand,
+      quantity: c.quantity,
+      lineTotal: (c.product.discountPrice || c.product.price) * c.quantity,
+    }))
+  );
+  const qtyRuleForProduct = (p: Product) =>
+    activeQtyRules
+      .filter((r) => qtyRuleMatches(r, { productId: p.id, categoryId: p.categoryId, brand: p.brand }))
+      .sort((a, b) => b.percent - a.percent)[0];
+  const finalCartTotal = Math.max(0, cartSubtotal - discountAmount - qtyDisc.total + deliveryFee);
   const cartTotalItemsCount = cart.reduce((a, b) => a + b.quantity, 0);
 
   // Telegram'ning pastki katta tugmasi (MainButton): katalogda savat bo'lsa "Savat · N ta · summa"
@@ -1564,6 +1585,30 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         )}
                       </AutoScrollRow>
 
+                      {activeQtyRules.length > 0 && (
+                        <AutoScrollRow>
+                          {activeQtyRules.map((qr) => {
+                            const catTarget = qr.scope === 'category' && qr.targetIds.length === 1 ? qr.targetIds[0] : null;
+                            return (
+                              <button
+                                key={qr.id}
+                                type="button"
+                                onClick={() => {
+                                  if (catTarget) {
+                                    setSelectedBrandId(null);
+                                    setSelectedCategory(catTarget);
+                                  }
+                                }}
+                                className="shrink-0 flex items-center gap-1.5 bg-[#FFF1F3] border border-[#C8102E]/30 rounded-full pl-1 pr-3 py-1 cursor-pointer"
+                              >
+                                <span className="bg-[#C8102E] text-white text-[11px] font-black rounded-full px-2 py-0.5 tabular-nums">−{qr.percent}%</span>
+                                <span className="text-[11px] font-bold text-[#7A0A1C] whitespace-nowrap">{qr.title}</span>
+                              </button>
+                            );
+                          })}
+                        </AutoScrollRow>
+                      )}
+
                       {otherCats.length > 0 && (
                         <>
                           <div className="text-xs font-extrabold text-neutral-900 px-0.5 pt-1">Kategoriyalar</div>
@@ -1708,6 +1753,14 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                               <span className={`w-1.5 h-1.5 rounded-full ${stock <= 10 ? 'bg-amber-500' : 'bg-emerald-500'}`} />
                               {stock <= 10 ? `Kam qoldi · ${stock} ${p.unit || 'dona'}` : 'Omborda bor'}
                             </div>
+                            {(() => {
+                              const qr = qtyRuleForProduct(p);
+                              return qr ? (
+                                <div className="text-[10px] font-extrabold text-[#C8102E] mb-1">
+                                  🎁 {qr.minQty} {qr.unitLabel} dan −{qr.percent}%
+                                </div>
+                              ) : null;
+                            })()}
                           </div>
 
                           <div className="mt-auto pt-2 border-t border-neutral-100">
@@ -2168,10 +2221,24 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       </div>
                       {discountAmount > 0 && (
                         <div className="flex justify-between text-[#C8102E] font-bold tabular-nums">
-                          <span>Chegirma:</span>
+                          <span>Promo-kod chegirmasi:</span>
                           <span>-{discountAmount.toLocaleString()} UZS</span>
                         </div>
                       )}
+                      {qtyDisc.applied.map((a) => (
+                        <div key={a.ruleId} className="flex justify-between text-emerald-700 font-bold tabular-nums">
+                          <span>✅ {a.title} −{a.percent}%</span>
+                          <span>-{a.amount.toLocaleString()} UZS</span>
+                        </div>
+                      ))}
+                      {qtyDisc.pending.map((p) => (
+                        <div key={p.ruleId} className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5">
+                          ⏳ {p.title} −{p.percent}% uchun yana <b>{p.missing} {p.unitLabel}</b> qo&apos;shing
+                          <div className="h-1.5 bg-amber-200 rounded-full mt-1 overflow-hidden">
+                            <div className="h-full bg-amber-500 rounded-full" style={{ width: `${Math.min(100, Math.round((p.qty / p.minQty) * 100))}%` }} />
+                          </div>
+                        </div>
+                      ))}
                       <div className="flex justify-between font-black text-sm text-neutral-950 pt-2 border-t border-neutral-200 tabular-nums">
                         <span>Jami to&apos;lov:</span>
                         <span>{finalCartTotal.toLocaleString()} UZS</span>

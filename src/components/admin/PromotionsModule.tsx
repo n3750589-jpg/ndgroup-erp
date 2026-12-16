@@ -1,7 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { Tag, Plus, Calendar, Percent, CheckCircle2, AlertCircle } from 'lucide-react';
-import { Promotion } from '../../types';
-import { fetchPromotions, createPromotion } from '../../services/api';
+import { Promotion, QtyDiscountRule, Category, Product } from '../../types';
+import {
+  fetchPromotions,
+  createPromotion,
+  fetchQtyDiscounts,
+  createQtyDiscount,
+  updateQtyDiscount,
+  deleteQtyDiscount,
+  fetchCategories,
+  fetchProducts,
+} from '../../services/api';
 
 export const PromotionsModule: React.FC = () => {
   const [promotions, setPromotions] = useState<Promotion[]>([]);
@@ -59,6 +68,8 @@ export const PromotionsModule: React.FC = () => {
           <span>Yangi Aksiya / Skidka Yaratish</span>
         </button>
       </div>
+
+      <QtyDiscountsPanel />
 
       {/* Active Promos Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -207,6 +218,235 @@ export const PromotionsModule: React.FC = () => {
               </div>
             </form>
           </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+
+/** Qo'lda kiritiladigan miqdor chegirmalari: kategoriya / brend / mahsulot + minimal miqdor + foiz */
+const QtyDiscountsPanel: React.FC = () => {
+  const [rules, setRules] = useState<QtyDiscountRule[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
+  const empty = { title: '', scope: 'category' as QtyDiscountRule['scope'], targetIds: [] as string[], minQty: 20, unitLabel: 'kg', percent: 3, startDate: '', endDate: '', active: true };
+  const [form, setForm] = useState(empty);
+
+  useEffect(() => {
+    fetchQtyDiscounts().then(setRules).catch(() => setRules([]));
+    fetchCategories().then(setCategories).catch(() => setCategories([]));
+    fetchProducts().then(setProducts).catch(() => setProducts([]));
+  }, []);
+
+  const brands = Array.from(new Set(products.map((p) => String(p.brand || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+  const options: { id: string; label: string }[] =
+    form.scope === 'category'
+      ? categories.map((c) => ({ id: c.id, label: c.nameUz }))
+      : form.scope === 'brand'
+      ? brands.map((b) => ({ id: b, label: b }))
+      : products.map((p) => ({ id: p.id, label: `${p.nameUz}${p.unit ? ' · ' + p.unit : ''}` }));
+  const shown = options.filter((o) => !filter.trim() || o.label.toLowerCase().includes(filter.trim().toLowerCase())).slice(0, 300);
+  const labelOf = (r: QtyDiscountRule, id: string) =>
+    r.scope === 'category'
+      ? categories.find((c) => c.id === id)?.nameUz || id
+      : r.scope === 'product'
+      ? products.find((p) => p.id === id)?.nameUz || id
+      : id;
+
+  const save = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const payload = { ...form, minQty: Number(form.minQty), percent: Number(form.percent) };
+      if (editId) {
+        const u = await updateQtyDiscount(editId, payload);
+        setRules((prev) => prev.map((x) => (x.id === u.id ? u : x)));
+        setMsg(`"${u.title}" yangilandi.`);
+      } else {
+        const c = await createQtyDiscount(payload);
+        setRules((prev) => [c, ...prev]);
+        setMsg(`"${c.title}" qo'shildi.`);
+      }
+      setForm(empty);
+      setEditId(null);
+      setFilter('');
+    } catch (e: any) {
+      setMsg('Xatolik: ' + (e?.message || "saqlab bo'lmadi"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggle = async (r: QtyDiscountRule) => {
+    try {
+      const u = await updateQtyDiscount(r.id, { active: !r.active });
+      setRules((prev) => prev.map((x) => (x.id === u.id ? u : x)));
+    } catch (e: any) {
+      setMsg('Xatolik: ' + (e?.message || ''));
+    }
+  };
+
+  const remove = async (r: QtyDiscountRule) => {
+    if (!window.confirm(`"${r.title}" chegirmasini o'chirasizmi?`)) return;
+    try {
+      await deleteQtyDiscount(r.id);
+      setRules((prev) => prev.filter((x) => x.id !== r.id));
+    } catch (e: any) {
+      setMsg('Xatolik: ' + (e?.message || ''));
+    }
+  };
+
+  const inp = 'w-full border border-slate-300 rounded-lg px-2.5 py-2 text-xs font-semibold focus:outline-none focus:border-rose-500';
+  return (
+    <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+      <div>
+        <h3 className="text-base font-black text-slate-900">🎁 Miqdor chegirmalari (qo'lda)</h3>
+        <p className="text-xs text-slate-500 mt-1">
+          Masalan: «Semichka 20 kg dan −3%», «Brando 4 korobka dan −3%». Miqdor mahsulotning o'z birligida (kg, korobka, dona) savatdagi jami
+          bo'yicha hisoblanadi. Chegirma mijoz panelida ko'rinadi va buyurtmada server o'zi hisoblaydi.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3">
+        <div className="space-y-2">
+          <label className="block text-[11px] font-bold text-slate-600">
+            Nomi (mijozga ko'rinadi)
+            <input className={inp} value={form.title} maxLength={80} placeholder="Semichka 20 kg dan" onChange={(e) => setForm({ ...form, title: e.target.value })} />
+          </label>
+          <div className="grid grid-cols-3 gap-2">
+            <label className="block text-[11px] font-bold text-slate-600">
+              Min. miqdor
+              <input type="number" min={0} step="any" className={inp} value={form.minQty} onChange={(e) => setForm({ ...form, minQty: e.target.value as any })} />
+            </label>
+            <label className="block text-[11px] font-bold text-slate-600">
+              Birlik
+              <select className={inp} value={form.unitLabel} onChange={(e) => setForm({ ...form, unitLabel: e.target.value })}>
+                <option value="kg">kg</option>
+                <option value="korobka">korobka</option>
+                <option value="dona">dona</option>
+                <option value="qop">qop</option>
+                <option value="blok">blok</option>
+              </select>
+            </label>
+            <label className="block text-[11px] font-bold text-slate-600">
+              Chegirma %
+              <input type="number" min={0} max={50} step="any" className={inp} value={form.percent} onChange={(e) => setForm({ ...form, percent: e.target.value as any })} />
+            </label>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block text-[11px] font-bold text-slate-600">
+              Boshlanishi (ixtiyoriy)
+              <input type="date" className={inp} value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} />
+            </label>
+            <label className="block text-[11px] font-bold text-slate-600">
+              Tugashi (ixtiyoriy)
+              <input type="date" className={inp} value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} />
+            </label>
+          </div>
+        </div>
+        <div className="space-y-2">
+          <div className="flex gap-1.5">
+            {(['category', 'brand', 'product'] as const).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => {
+                  setForm({ ...form, scope: s, targetIds: [] });
+                  setFilter('');
+                }}
+                className={`flex-1 px-2 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                  form.scope === s ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-300'
+                }`}
+              >
+                {s === 'category' ? 'Kategoriya' : s === 'brand' ? 'Brend' : 'Mahsulot'}
+              </button>
+            ))}
+          </div>
+          <input className={inp} placeholder="Qidirish…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <div className="max-h-40 overflow-y-auto bg-white border border-slate-200 rounded-lg p-1.5 space-y-0.5">
+            {shown.length === 0 && <div className="text-[11px] text-slate-400 p-1">Ro'yxat bo'sh</div>}
+            {shown.map((o) => (
+              <label key={o.id} className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 px-1 py-0.5 rounded hover:bg-slate-50 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="accent-rose-600"
+                  checked={form.targetIds.includes(o.id)}
+                  onChange={() =>
+                    setForm({
+                      ...form,
+                      targetIds: form.targetIds.includes(o.id) ? form.targetIds.filter((x) => x !== o.id) : [...form.targetIds, o.id],
+                    })
+                  }
+                />
+                <span className="truncate">{o.label}</span>
+              </label>
+            ))}
+          </div>
+          <div className="text-[11px] text-slate-500">Tanlangan: {form.targetIds.length} ta</div>
+        </div>
+        <div className="md:col-span-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={save}
+            className="bg-rose-600 hover:bg-rose-700 text-white font-bold px-4 py-2 rounded-xl text-xs cursor-pointer disabled:opacity-50"
+          >
+            {editId ? 'Saqlash' : "+ Chegirma qo'shish"}
+          </button>
+          {editId && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditId(null);
+                setForm(empty);
+              }}
+              className="px-3 py-2 rounded-xl text-xs font-bold border border-slate-300 cursor-pointer"
+            >
+              Bekor qilish
+            </button>
+          )}
+          {msg && <span className="text-xs font-semibold text-slate-700">{msg}</span>}
+        </div>
+      </div>
+
+      {rules.length === 0 ? (
+        <div className="text-xs text-slate-400">Hozircha chegirma yo'q.</div>
+      ) : (
+        <div className="space-y-2">
+          {rules.map((r) => (
+            <div key={r.id} className={`border rounded-xl p-3 flex flex-wrap items-center gap-3 ${r.active ? 'border-slate-200' : 'border-slate-200 opacity-60'}`}>
+              <span className="text-lg font-black text-rose-600 w-14">−{r.percent}%</span>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-extrabold text-slate-900">{r.title}</div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  {r.minQty} {r.unitLabel} dan · {r.scope === 'category' ? 'Kategoriya' : r.scope === 'brand' ? 'Brend' : 'Mahsulot'}:{' '}
+                  {r.targetIds.map((id) => labelOf(r, id)).join(', ')}
+                  {r.startDate || r.endDate ? ` · ${r.startDate || '…'} — ${r.endDate || '…'}` : ''}
+                </div>
+              </div>
+              <button type="button" onClick={() => toggle(r)} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${r.active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
+                {r.active ? 'Faol' : "O'chiq"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditId(r.id);
+                  setForm({ title: r.title, scope: r.scope, targetIds: r.targetIds, minQty: r.minQty, unitLabel: r.unitLabel, percent: r.percent, startDate: r.startDate || '', endDate: r.endDate || '', active: r.active });
+                }}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-slate-300 cursor-pointer"
+              >
+                Tahrirlash
+              </button>
+              <button type="button" onClick={() => remove(r)} className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-rose-300 text-rose-700 cursor-pointer">
+                O'chirish
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </div>

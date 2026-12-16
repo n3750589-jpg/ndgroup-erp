@@ -40,6 +40,8 @@ import {
   SalesDocConfigStatus,
   AiProviderId,
   AiConfigStatus,
+  QtyDiscountRule,
+  calcQtyDiscounts,
 } from './src/types.js';
 
 const app = express();
@@ -91,6 +93,8 @@ let promotions: Promotion[] = [...INITIAL_PROMOTIONS];
 let posReceipts: any[] = [];
 let territories: Territory[] = [];
 let partnerBrands: PartnerBrand[] = [];
+// Admin qo'lda kiritadigan miqdor chegirmalari (masalan: Semichka 20 kg dan −3%)
+let qtyDiscountRules: QtyDiscountRule[] = [];
 // Admin paneldan kiritilgan AI kaliti (provayder avtomatik aniqlanadi). Kalit mijozga hech qachon yuborilmaydi.
 let aiConfig: {
   apiKey: string;
@@ -494,6 +498,7 @@ function applySavedSnapshot(parsed: Record<string, any>) {
   if (Array.isArray(parsed.payments)) payments = parsed.payments;
   if (Array.isArray(parsed.promotions)) promotions = parsed.promotions;
   if (Array.isArray(parsed.partnerBrands)) partnerBrands = parsed.partnerBrands;
+  if (Array.isArray(parsed.qtyDiscountRules)) qtyDiscountRules = parsed.qtyDiscountRules;
   if (parsed.aiConfig && typeof parsed.aiConfig === 'object' && typeof parsed.aiConfig.apiKey === 'string') {
     aiConfig = {
       apiKey: parsed.aiConfig.apiKey,
@@ -639,6 +644,7 @@ function saveCatalogCache() {
       payments,
       promotions,
       partnerBrands,
+      qtyDiscountRules,
       aiConfig,
       systemSettings: {
         minOrderAmountClient: systemSettings.minOrderAmountClient,
@@ -3107,6 +3113,69 @@ app.get('/api/promotions', requireTelegramOrAdmin, (_req, res) => {
   res.json(promotions);
 });
 
+// ================= MIQDOR CHEGIRMALARI (qo'lda) ================= //
+function sanitizeQtyRule(body: any, existing?: QtyDiscountRule): QtyDiscountRule | string {
+  const scope = ['category', 'brand', 'product'].includes(body?.scope) ? body.scope : existing?.scope;
+  if (!scope) return "Chegirma turi noto'g'ri (kategoriya / brend / mahsulot)";
+  const targetIds = Array.isArray(body?.targetIds)
+    ? body.targetIds.map((x: any) => String(x).trim()).filter(Boolean).slice(0, 200)
+    : existing?.targetIds || [];
+  if (targetIds.length === 0) return 'Kamida bitta kategoriya, brend yoki mahsulot tanlang';
+  const minQty = body?.minQty !== undefined ? Number(body.minQty) : Number(existing?.minQty);
+  if (!(minQty > 0)) return "Minimal miqdor 0 dan katta bo'lishi kerak";
+  const percent = body?.percent !== undefined ? Number(body.percent) : Number(existing?.percent);
+  if (!(percent > 0 && percent <= 50)) return "Foiz 0 dan katta va 50 dan kichik bo'lishi kerak";
+  const title = String(body?.title ?? existing?.title ?? '').trim().slice(0, 80);
+  if (!title) return 'Chegirma nomini yozing';
+  const dateOk = (d: any) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+  return {
+    id: existing?.id || `qd_${Date.now()}`,
+    title,
+    scope,
+    targetIds,
+    minQty,
+    unitLabel: String(body?.unitLabel ?? existing?.unitLabel ?? '').trim().slice(0, 20) || 'dona',
+    percent: Math.round(percent * 100) / 100,
+    active: typeof body?.active === 'boolean' ? body.active : existing?.active ?? true,
+    startDate: dateOk(body?.startDate) ? body.startDate : body?.startDate === '' ? undefined : existing?.startDate,
+    endDate: dateOk(body?.endDate) ? body.endDate : body?.endDate === '' ? undefined : existing?.endDate,
+  };
+}
+
+app.get('/api/qty-discounts', requireTelegramOrAdmin, (req, res) => {
+  const isAdmin = Boolean((req as any).adminSession);
+  res.json(isAdmin ? qtyDiscountRules : qtyDiscountRules.filter((r) => r.active));
+});
+
+app.post('/api/qty-discounts', requireAdminAuth, (req, res) => {
+  const rule = sanitizeQtyRule(req.body || {});
+  if (typeof rule === 'string') return res.status(400).json({ error: rule });
+  qtyDiscountRules.unshift(rule);
+  addAuditLog('CREATE_QTY_DISCOUNT', 'CRM', `Chegirma qo'shildi: ${rule.title} (−${rule.percent}%)`);
+  saveCatalogCache();
+  res.status(201).json(rule);
+});
+
+app.put('/api/qty-discounts/:id', requireAdminAuth, (req, res) => {
+  const idx = qtyDiscountRules.findIndex((r) => r.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ error: 'Chegirma topilmadi' });
+  const rule = sanitizeQtyRule(req.body || {}, qtyDiscountRules[idx]);
+  if (typeof rule === 'string') return res.status(400).json({ error: rule });
+  qtyDiscountRules[idx] = rule;
+  addAuditLog('UPDATE_QTY_DISCOUNT', 'CRM', `Chegirma yangilandi: ${rule.title}`);
+  saveCatalogCache();
+  res.json(rule);
+});
+
+app.delete('/api/qty-discounts/:id', requireAdminAuth, (req, res) => {
+  const before = qtyDiscountRules.length;
+  qtyDiscountRules = qtyDiscountRules.filter((r) => r.id !== req.params.id);
+  if (qtyDiscountRules.length === before) return res.status(404).json({ error: 'Chegirma topilmadi' });
+  addAuditLog('DELETE_QTY_DISCOUNT', 'CRM', `Chegirma o'chirildi: ${req.params.id}`);
+  saveCatalogCache();
+  res.json({ success: true });
+});
+
 app.get('/api/territories', requireTelegramOrAdmin, (_req, res) => {
   res.json(territories);
 });
@@ -3203,7 +3272,16 @@ app.post('/api/orders', requireTelegramOrAdmin, async (req, res) => {
   });
 
   const subtotal = verifiedItems.reduce((sum: number, item: any) => sum + item.totalPrice, 0);
-  const discountTotal = Math.max(0, Number(o.discountTotal) || 0);
+  // Miqdor chegirmasi — faqat serverda hisoblanadi (mijoz yuborgan qiymatga ishonilmaydi)
+  const qtyDisc = calcQtyDiscounts(
+    qtyDiscountRules,
+    verifiedItems.map((it: any) => {
+      const prod = products.find((p) => p.id === it.productId);
+      return { productId: it.productId, categoryId: prod?.categoryId, brand: prod?.brand, quantity: it.quantity, lineTotal: it.totalPrice };
+    })
+  );
+  const promoDiscount = Math.max(0, Number(o.discountTotal) || 0);
+  const discountTotal = Math.min(subtotal, promoDiscount + qtyDisc.total);
   const deliveryFee = Math.max(0, Number(o.deliveryFee) || 0);
   const finalTotal = Math.max(0, subtotal - discountTotal + deliveryFee);
 
@@ -3259,6 +3337,9 @@ app.post('/api/orders', requireTelegramOrAdmin, async (req, res) => {
     items: verifiedItems,
     subtotal,
     discountTotal,
+    ...(qtyDisc.applied.length
+      ? { appliedQtyDiscounts: qtyDisc.applied.map((a) => ({ title: a.title, percent: a.percent, amount: a.amount })) }
+      : {}),
     cashbackUsed: 0,
     cashbackEarned: 0,
     deliveryFee,
@@ -3312,7 +3393,16 @@ app.post('/api/orders', requireTelegramOrAdmin, async (req, res) => {
           code_1C: newOrder.orderNumber,
           status: 1,
           dateCreate: new Date().toISOString().slice(0, 19).replace('T', ' '),
-          comment: [newOrder.customerName, newOrder.customerPhone, newOrder.deliveryAddress.address, newOrder.deliveryAddress.notes]
+          comment: [
+            newOrder.customerName,
+            newOrder.customerPhone,
+            newOrder.deliveryAddress.address,
+            newOrder.deliveryAddress.notes,
+            newOrder.appliedQtyDiscounts?.length
+              ? 'CHEGIRMA: ' +
+                newOrder.appliedQtyDiscounts.map((d) => `${d.title} −${d.percent}% (${d.amount.toLocaleString()} so'm)`).join('; ')
+              : '',
+          ]
             .filter(Boolean)
             .join(' | '),
           warehouse: { SD_id: Number(targetWhSd) || targetWhSd },

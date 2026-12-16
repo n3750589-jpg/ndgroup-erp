@@ -136,6 +136,8 @@ export interface Order {
   proofImage?: string;
   salesDocOrderId?: string;
   salesDocSyncError?: string;
+  /** Qo'llangan miqdor chegirmalari (server hisoblaydi) */
+  appliedQtyDiscounts?: { title: string; percent: number; amount: number }[];
   createdAt: string;
   updatedAt: string;
 }
@@ -385,4 +387,92 @@ export interface SalesDocConfigStatus {
   filials: Array<{ name: string; domain: string; prefix: string; filial_id: string }>;
   availablePriceTypes: Array<{ SD_id: string; CS_id?: string; name: string; type?: string; active?: string }>;
   availableWarehouses: Array<{ SD_id: string; CS_id?: string; name: string; active?: string }>;
+}
+
+
+/** Qo'lda kiritiladigan miqdor chegirmasi: masalan, «Semichka 20 kg dan −3%», «Brando 4 korobka dan −3%». */
+export interface QtyDiscountRule {
+  id: string;
+  title: string;
+  scope: 'category' | 'brand' | 'product';
+  /** category → kategoriya ID; brand → brend nomi (mahsulotdagi brend); product → mahsulot ID */
+  targetIds: string[];
+  /** Minimal miqdor — mahsulotning o'z birligida (kg, korobka, dona) savatdagi jami */
+  minQty: number;
+  /** Ko'rsatish uchun birlik: kg, korobka, dona */
+  unitLabel: string;
+  percent: number;
+  active: boolean;
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface QtyDiscountLine {
+  productId: string;
+  categoryId?: string;
+  brand?: string;
+  quantity: number;
+  lineTotal: number;
+}
+
+export interface QtyDiscountResult {
+  total: number;
+  applied: { ruleId: string; title: string; percent: number; qty: number; unitLabel: string; amount: number }[];
+  pending: { ruleId: string; title: string; percent: number; qty: number; minQty: number; missing: number; unitLabel: string }[];
+}
+
+export function qtyRuleMatches(rule: QtyDiscountRule, line: { productId: string; categoryId?: string; brand?: string }): boolean {
+  const ids = rule.targetIds || [];
+  if (rule.scope === 'category') return Boolean(line.categoryId && ids.includes(line.categoryId));
+  if (rule.scope === 'product') return ids.includes(line.productId);
+  const b = String(line.brand || '').trim().toLowerCase();
+  return Boolean(b) && ids.some((t) => String(t).trim().toLowerCase() === b);
+}
+
+export function isQtyRuleActive(rule: QtyDiscountRule, today: string = new Date().toISOString().slice(0, 10)): boolean {
+  if (!rule.active || !(rule.percent > 0) || !(rule.minQty > 0)) return false;
+  if (rule.startDate && today < rule.startDate) return false;
+  if (rule.endDate && today > rule.endDate) return false;
+  return true;
+}
+
+/** Savat bo'yicha chegirmani hisoblaydi. Har bir qatorga eng katta mos foiz qo'llanadi (chegirmalar qo'shilib ketmaydi). */
+export function calcQtyDiscounts(rules: QtyDiscountRule[], lines: QtyDiscountLine[], today?: string): QtyDiscountResult {
+  const active = (rules || []).filter((r) => isQtyRuleActive(r, today));
+  const qtyByRule = new Map<string, number>();
+  active.forEach((r) => {
+    qtyByRule.set(r.id, lines.filter((l) => qtyRuleMatches(r, l)).reduce((s, l) => s + (Number(l.quantity) || 0), 0));
+  });
+  const eligible = active.filter((r) => (qtyByRule.get(r.id) || 0) >= r.minQty);
+  const amountByRule = new Map<string, number>();
+  lines.forEach((l) => {
+    let best: QtyDiscountRule | null = null;
+    eligible.forEach((r) => {
+      if (qtyRuleMatches(r, l) && (!best || r.percent > best.percent)) best = r;
+    });
+    if (best) {
+      const b = best as QtyDiscountRule;
+      amountByRule.set(b.id, (amountByRule.get(b.id) || 0) + ((Number(l.lineTotal) || 0) * b.percent) / 100);
+    }
+  });
+  const applied = eligible
+    .filter((r) => (amountByRule.get(r.id) || 0) > 0)
+    .map((r) => ({
+      ruleId: r.id,
+      title: r.title,
+      percent: r.percent,
+      qty: qtyByRule.get(r.id) || 0,
+      unitLabel: r.unitLabel,
+      amount: Math.round(amountByRule.get(r.id) || 0),
+    }));
+  const pending = active
+    .filter((r) => {
+      const q = qtyByRule.get(r.id) || 0;
+      return q > 0 && q < r.minQty;
+    })
+    .map((r) => {
+      const q = qtyByRule.get(r.id) || 0;
+      return { ruleId: r.id, title: r.title, percent: r.percent, qty: q, minQty: r.minQty, missing: Math.round((r.minQty - q) * 100) / 100, unitLabel: r.unitLabel };
+    });
+  return { total: applied.reduce((s, a) => s + a.amount, 0), applied, pending };
 }
