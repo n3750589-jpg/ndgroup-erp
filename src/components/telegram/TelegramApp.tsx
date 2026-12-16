@@ -2984,48 +2984,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
 
 
 /**
- * Gorizontal qator: o'zi sekin aylanib turadi, foydalanuvchi tegsa 4 soniya to'xtaydi,
- * oxiriga yetganda boshiga qaytadi. "Kamroq harakat" sozlamasida aylanmaydi.
+ * Gorizontal qator: faqat qo'lda (barmoq bilan) suriladi — avtomatik aylanish olib tashlandi (telefonda qotayotgan edi).
  */
 function AutoScrollRow({ children }: { children: React.ReactNode }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const pausedUntil = useRef(0);
-  const reduce = useReducedMotion();
-  useEffect(() => {
-    if (reduce) return;
-    const el = ref.current;
-    if (!el) return;
-    const pause = () => {
-      pausedUntil.current = Date.now() + 4000;
-    };
-    el.addEventListener('pointerdown', pause, { passive: true });
-    el.addEventListener('touchstart', pause, { passive: true });
-    el.addEventListener('wheel', pause, { passive: true });
-    let pos = el.scrollLeft;
-    const id = window.setInterval(() => {
-      if (!el || Date.now() < pausedUntil.current) {
-        pos = el.scrollLeft;
-        return;
-      }
-      if (el.scrollWidth - el.clientWidth < 4) return;
-      if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 2) {
-        pausedUntil.current = Date.now() + 1500;
-        el.scrollTo({ left: 0, behavior: 'smooth' });
-        pos = 0;
-        return;
-      }
-      pos += 0.5;
-      el.scrollLeft = pos;
-    }, 30);
-    return () => {
-      window.clearInterval(id);
-      el.removeEventListener('pointerdown', pause);
-      el.removeEventListener('touchstart', pause);
-      el.removeEventListener('wheel', pause);
-    };
-  }, [reduce]);
   return (
-    <div ref={ref} className="flex gap-2 overflow-x-auto no-scrollbar py-1 px-0.5">
+    <div className="flex gap-2 overflow-x-auto overscroll-x-contain no-scrollbar py-1 px-0.5 [-webkit-overflow-scrolling:touch]">
       {children}
     </div>
   );
