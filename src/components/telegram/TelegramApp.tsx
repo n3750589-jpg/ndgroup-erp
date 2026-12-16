@@ -38,7 +38,6 @@ import {
   extractSearchTermFromQr,
   findProductByScannedCode,
 } from '../../utils/productUtils';
-import { PartnerBrandsCarousel } from './PartnerBrandsCarousel';
 import { GuideVideoModal } from './GuideVideoModal';
 import { QrScannerModal } from '../common/QrScannerModal';
 import {
@@ -684,7 +683,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
 
   const categoryOrder = new Map(categories.map((c, i) => [c.id, i]));
   const filteredProducts = brandScopedProducts.filter((p) => {
-    const matchCat = selectedCategory === 'all' || p.categoryId === selectedCategory;
+    const matchCat =
+      selectedCategory === 'all' ||
+      (selectedCategory === 'promo' ? Boolean(p.isPromotional) : p.categoryId === selectedCategory);
     const q = searchQuery.toLowerCase().trim();
     const matchSearch =
       !q ||
@@ -720,6 +721,26 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   })();
 
   const minOrderAmount = Number(systemSettings.minOrderAmountClient) || 0;
+  const hasPromoProducts = brandScopedProducts.some((p) => p.isPromotional);
+  // Savatda: ma'lumotlar bir marta to'ldirilgan bo'lsa — ixcham blok, "O'zgartirish" bilan ochiladi
+  // Birinchi marta to'ldirilayotganda forma ochiq turadi; "Saqlash" bosilgach ixcham ko'rinishga o'tadi
+  const [isEditingDelivery, setIsEditingDelivery] = useState(
+    () =>
+      !(
+        customerPhone.trim().length >= 9 &&
+        deliveryAddress.trim().length >= 4 &&
+        (!systemSettings.isGeolocationRequiredForClient || Boolean(gpsLocation))
+      )
+  );
+  const deliveryReady =
+    customerPhone.trim().length >= 9 &&
+    deliveryAddress.trim().length >= 4 &&
+    (!systemSettings.isGeolocationRequiredForClient || Boolean(gpsLocation));
+  const deliveryCompact = deliveryReady && !isEditingDelivery;
+  const lastOrder: Order | null =
+    myOrders.length > 0
+      ? [...myOrders].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0]
+      : null;
 
   const addToCart = (product: Product, size?: string, color?: string) => {
     if (!isProductInStock(product, selectedBranch?.id)) {
@@ -1128,17 +1149,25 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                 className="w-full h-full object-cover rounded-full"
               />
             </motion.button>
-            <div className="min-w-0">
-              <div className="font-extrabold text-[13px] text-white tracking-tight leading-tight line-clamp-2">
-                {brandName}
+            <div className="min-w-0 shrink-0">
+              <div className="font-black text-[17px] max-[359px]:text-[14px] tracking-tight leading-none whitespace-nowrap">
+                <span className="text-[#C8102E]">ND</span> <span className="text-white">GROUP</span>
               </div>
-              <div className="text-[10px] text-neutral-400 font-semibold italic truncate">
-                Doim yangi. Doim ND Group.
+              <div className="text-[10px] text-neutral-300 font-semibold truncate mt-0.5">
+                {activeTab === 'cart'
+                  ? 'Savat'
+                  : activeTab === 'orders'
+                  ? 'Buyurtmalarim'
+                  : activeTab === 'profile'
+                  ? 'Profil'
+                  : activeTab === 'ai'
+                  ? 'AI maslahatchi'
+                  : 'Doim yangi. Doim ND Group.'}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink min-w-0 justify-end">
             {branches.length > 1 && (
               <select
                 value={selectedBranch?.id || ''}
@@ -1157,14 +1186,28 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
               </select>
             )}
 
+            {contactPhone && (
+              <motion.a
+                whileTap={{ scale: 0.94 }}
+                href={contactPhoneHref}
+                className="min-h-[40px] px-2.5 py-1 flex items-center gap-1.5 rounded-xl bg-[#C8102E] hover:bg-[#A50D26] text-white transition-colors"
+                aria-label="Savdo bo'limiga qo'ng'iroq"
+              >
+                <PhoneCall className="w-3.5 h-3.5 shrink-0" />
+                <span className="leading-tight text-left max-[359px]:hidden">
+                  <span className="block text-[9px] font-semibold text-red-100">Savdo bo&apos;limi</span>
+                  <span className="block text-[11px] font-extrabold tabular-nums whitespace-nowrap">{contactPhone.replace(/^\+998\s?/, '')}</span>
+                </span>
+              </motion.a>
+            )}
             <motion.button
               whileTap={{ scale: 0.92 }}
               onClick={() => setIsGuideModalOpen(true)}
-              className="min-h-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-[#C8102E]/20 hover:bg-[#C8102E] text-red-300 hover:text-white border border-red-500/30 text-[11px] font-bold transition-colors cursor-pointer"
-              title="Qo'llanma video"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#2A2A2A] hover:bg-[#C8102E] text-neutral-200 hover:text-white border border-white/10 transition-colors cursor-pointer"
+              title="Yo'riqnoma video"
+              aria-label="Yo'riqnoma video"
             >
-              <Film className="w-3.5 h-3.5" />
-              <span>Yo&apos;riqnoma</span>
+              <Film className="w-4 h-4" />
             </motion.button>
 
             <motion.button
@@ -1195,69 +1238,29 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                 transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
                 className="p-3 sm:p-5 space-y-4"
               >
-                {/* Company Info & Contact Phone Banner */}
-                <div className="bg-[#1E1E1E] text-white rounded-2xl p-4 border border-neutral-800 relative overflow-hidden shadow-sm">
-                  <div
-                    aria-hidden="true"
-                    className="absolute -right-8 -top-8 w-36 h-36 rounded-full pointer-events-none"
-                    style={{
-                      background: 'radial-gradient(circle, rgba(220,38,38,0.22) 0%, transparent 70%)',
-                    }}
-                  />
-                  <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
-                    <div className="space-y-1.5 min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-red-400 uppercase tracking-wider">
-                        <Building2 className="w-3.5 h-3.5 text-red-500 shrink-0" />
-                        <span className="truncate">{brandName}</span>
-                      </div>
-                      <p className="text-xs sm:text-[13px] text-neutral-200 leading-relaxed font-medium">
-                        {companyInfo}
-                      </p>
+                {/* Oxirgi buyurtmani bir bosishda savatga qaytarish */}
+                {lastOrder && (
+                  <div className="flex items-center gap-3 bg-white border-2 border-dashed border-[#C8102E]/60 rounded-2xl p-3">
+                    <div className="w-9 h-9 rounded-xl bg-red-50 text-[#C8102E] flex items-center justify-center shrink-0">
+                      <RefreshCw className="w-4 h-4" />
                     </div>
-
-                    {contactPhone && (
-                      <motion.a
-                        whileTap={{ scale: 0.96 }}
-                        href={contactPhoneHref}
-                        className="self-start sm:self-center min-h-[44px] bg-[#C8102E] hover:bg-[#A50D26] text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors whitespace-nowrap shrink-0 shadow-md shadow-[#C8102E]/20"
-                      >
-                        <PhoneCall className="w-4 h-4 shrink-0" />
-                        <div className="text-left leading-tight">
-                          <span className="block text-[10px] text-red-100 font-semibold">
-                            Bog&apos;lanish uchun
-                          </span>
-                          <span className="block font-mono font-extrabold tabular-nums">
-                            {contactPhone}
-                          </span>
-                        </div>
-                      </motion.a>
-                    )}
-                  </div>
-                </div>
-
-                {/* Partner Brands Animated Carousel */}
-                <PartnerBrandsCarousel
-                  brands={partnerBrands}
-                  selectedBrandId={selectedBrandId}
-                  onSelectBrand={(id) => {
-                    setSelectedBrandId(id);
-                    setSelectedCategory('all');
-                    setSearchQuery('');
-                  }}
-                />
-
-                {selectedBrand && (
-                  <div className="flex items-center justify-between gap-2 bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs">
-                    <span className="font-bold text-neutral-800 truncate">
-                      Brend: <span className="text-[#C8102E]">{selectedBrand.name}</span> · {brandScopedProducts.length} ta mahsulot
-                    </span>
-                    <button
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-extrabold text-neutral-900">Oxirgi buyurtmani takrorlash</div>
+                      <div className="text-[11px] text-neutral-500 font-medium truncate">
+                        {lastOrder.createdAt
+                          ? new Date(lastOrder.createdAt).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }) + ' · '
+                          : ''}
+                        {lastOrder.items?.length || 0} ta mahsulot
+                      </div>
+                    </div>
+                    <motion.button
+                      whileTap={{ scale: 0.95 }}
                       type="button"
-                      onClick={() => setSelectedBrandId(null)}
-                      className="shrink-0 font-bold text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                      onClick={() => handleReorder(lastOrder)}
+                      className="min-h-[40px] px-3.5 bg-[#C8102E] hover:bg-[#A50D26] text-white text-xs font-bold rounded-xl shrink-0 cursor-pointer"
                     >
-                      Bekor qilish
-                    </button>
+                      Savatga
+                    </motion.button>
                   </div>
                 )}
 
@@ -1322,8 +1325,8 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                   </div>
                 )}
 
-                {/* Animated Category Filter Strip */}
-                <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-1">
+                {/* Filtr: Hammasi · Aksiya · brendlar · kategoriyalar */}
+                <div className="flex flex-wrap gap-1.5 py-1">
                   <button
                     onClick={() => setSelectedCategory('all')}
                     className={`relative px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
@@ -1341,6 +1344,44 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     )}
                     <span className="relative z-10 tabular-nums">Hammasi ({brandScopedProducts.length})</span>
                   </button>
+
+                  {hasPromoProducts && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCategory(selectedCategory === 'promo' ? 'all' : 'promo')}
+                      className={`px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
+                        selectedCategory === 'promo'
+                          ? 'bg-amber-500 text-white border-amber-500'
+                          : 'bg-amber-50 text-amber-800 border-amber-300'
+                      }`}
+                    >
+                      🔥 Aksiya
+                    </button>
+                  )}
+
+                  {partnerBrands
+                    .filter((b) => b.active !== false)
+                    .map((b) => {
+                      const active = selectedBrandId === b.id;
+                      return (
+                        <button
+                          key={'brand_' + b.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedBrandId(active ? null : b.id);
+                            setSelectedCategory('all');
+                            setSearchQuery('');
+                          }}
+                          className={`px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
+                            active
+                              ? 'bg-[#1E1E1E] text-white border-[#1E1E1E]'
+                              : 'bg-white text-neutral-800 border-neutral-300 hover:border-neutral-400'
+                          }`}
+                        >
+                          {b.name}
+                        </button>
+                      );
+                    })}
 
                   {visibleCategories.map((c) => {
                     const active = selectedCategory === c.id;
@@ -1482,8 +1523,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                               {p.nameUz}
                             </h3>
 
-                            <div className="text-[11px] text-neutral-500 font-medium tabular-nums mb-1.5">
-                              Qoldiq: <span className="font-bold text-neutral-800">{stock}</span> {p.unit || 'dona'}
+                            <div className={`text-[11px] font-bold tabular-nums mb-1.5 flex items-center gap-1 ${stock <= 10 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                              <span className={`w-1.5 h-1.5 rounded-full ${stock <= 10 ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+                              {stock <= 10 ? `Kam qoldi · ${stock} ${p.unit || 'dona'}` : 'Omborda bor'}
                             </div>
                           </div>
 
@@ -1687,6 +1729,31 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
 
                     {/* Delivery Details & Real GPS */}
                     <div className="bg-white p-4 rounded-2xl border border-neutral-200 space-y-3.5">
+                      {deliveryCompact ? (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-extrabold text-neutral-500 uppercase tracking-wide">Yetkazib berish</span>
+                            <button
+                              type="button"
+                              onClick={() => setIsEditingDelivery(true)}
+                              className="text-xs font-bold text-[#C8102E] hover:underline cursor-pointer"
+                            >
+                              O&apos;zgartirish
+                            </button>
+                          </div>
+                          <div className="text-sm font-extrabold text-neutral-900 leading-snug">
+                            {customerName}
+                            {deliveryAddress ? <span className="font-semibold"> · {deliveryAddress}</span> : null}
+                          </div>
+                          <div className="text-[11px] text-neutral-500 font-medium flex items-center gap-1">
+                            <MapPin className="w-3.5 h-3.5 text-[#C8102E] shrink-0" />
+                            <span className="truncate">
+                              {gpsLocation ? 'Saqlangan joylashuv' : 'Joylashuv belgilanmagan'} · {customerPhone}
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                      <>
                       <div className="bg-neutral-50 p-3 rounded-2xl border border-neutral-200 space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-extrabold text-neutral-900 flex items-center gap-1.5">
@@ -1825,6 +1892,17 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-[#C8102E] font-medium"
                         />
                       </div>
+                      {deliveryReady && (
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingDelivery(false)}
+                          className="w-full min-h-[40px] bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-xs font-bold rounded-xl cursor-pointer"
+                        >
+                          Saqlash
+                        </button>
+                      )}
+                      </>
+                      )}
 
                       <div>
                         <label className="text-xs font-bold text-neutral-700 block mb-1">To&apos;lov usuli:</label>
@@ -2240,7 +2318,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                 className="p-4 sm:p-5 max-w-2xl mx-auto space-y-3"
               >
                 <h2 className="font-extrabold text-base text-neutral-900 border-b border-neutral-200 pb-2">
-                  Buyurtmalar Tarixi
+                  Buyurtmalarim
                 </h2>
 
                 {myOrders.length === 0 ? (
@@ -2282,13 +2360,38 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           const rank: Record<string, number> = { pending: 0, accepted: 0, assembling: 1, in_delivery: 2, delivered: 3 };
                           const current = rank[o.orderStatus] ?? 0;
                           return (
-                            <div className="flex items-center gap-1">
-                              {steps.map((s, i) => (
-                                <div key={s.key} className="flex-1 min-w-0">
-                                  <div className={`h-1.5 rounded-full ${i <= current ? (i === current && current < 3 ? 'bg-[#C8102E]' : 'bg-emerald-500') : 'bg-neutral-200'}`} />
-                                  <div className={`mt-1 text-[10px] font-bold truncate ${i === current ? 'text-neutral-900' : 'text-neutral-400'}`}>{s.label}</div>
-                                </div>
-                              ))}
+                            <div className="pl-1">
+                              {steps.map((s, i) => {
+                                const done = i < current || current === 3;
+                                const isNow = i === current && current < 3;
+                                return (
+                                  <div key={s.key} className="flex gap-2.5">
+                                    <div className="flex flex-col items-center">
+                                      <span
+                                        className={`w-3 h-3 rounded-full mt-0.5 shrink-0 ${
+                                          isNow ? 'bg-[#C8102E] ring-4 ring-red-100' : done ? 'bg-emerald-500' : 'bg-neutral-200'
+                                        }`}
+                                      />
+                                      {i < steps.length - 1 && (
+                                        <span className={`w-0.5 flex-1 min-h-[14px] ${done ? 'bg-emerald-300' : 'bg-neutral-200'}`} />
+                                      )}
+                                    </div>
+                                    <div className="pb-2 min-w-0">
+                                      <div className={`text-xs font-bold ${isNow ? 'text-[#C8102E]' : done ? 'text-neutral-900' : 'text-neutral-400'}`}>
+                                        {s.label}
+                                      </div>
+                                      {i === 0 && o.createdAt && (
+                                        <div className="text-[10px] text-neutral-500 tabular-nums">
+                                          {new Date(o.createdAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
+                                        </div>
+                                      )}
+                                      {isNow && i === 2 && o.estimatedDeliveryTime && (
+                                        <div className="text-[10px] text-neutral-500">Taxminan: {o.estimatedDeliveryTime}</div>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
                           );
                         })()
@@ -2298,7 +2401,28 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                         <span>Manzil: {o.deliveryAddress?.address || '-'}</span>
                       </div>
 
-                      <div className="flex gap-2 pt-1">
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <button
+                          onClick={() => handleReorder(o)}
+                          className="min-h-[42px] bg-[#C8102E] hover:bg-[#A50D26] text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Takrorlash</span>
+                        </button>
+                        {contactPhone ? (
+                          <a
+                            href={o.courierPhone && o.orderStatus === 'in_delivery' ? `tel:${o.courierPhone.replace(/[^\d+]/g, '')}` : contactPhoneHref}
+                            className="min-h-[42px] bg-neutral-100 hover:bg-neutral-200 text-neutral-900 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5"
+                          >
+                            <PhoneCall className="w-3.5 h-3.5 text-[#C8102E]" />
+                            <span>Bog&apos;lanish</span>
+                          </a>
+                        ) : (
+                          <span />
+                        )}
+                      </div>
+
+                      <div className="flex gap-2">
                         <button
                           onClick={() => setSelectedTelegramNakladnoyOrder(o)}
                           className="flex-1 min-h-[42px] bg-[#1E1E1E] hover:bg-neutral-800 text-white text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
@@ -2312,14 +2436,6 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           aria-label="Excel yuklab olish"
                         >
                           <Download className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleReorder(o)}
-                          className="min-h-[42px] bg-[#C8102E] hover:bg-[#A50D26] text-white text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
-                          aria-label="Qayta buyurtma berish"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Takrorlash</span>
                         </button>
                       </div>
                     </motion.div>
