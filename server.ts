@@ -2382,19 +2382,44 @@ async function notifyAdminNewOrder(order: Order) {
   }
 }
 
-function getGeminiClient() {
-  const apiKey = process.env.GEMINI_API_KEY;
+function getGeminiClient(overrideApiKey?: string) {
+  const apiKey = (overrideApiKey || process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
-    console.warn('GEMINI_API_KEY is missing in environment variables.');
+    const err: any = new Error(
+      "AI kaliti ulanmagan. Admin panel → «Sozlamalar» → «AI kaliti» bo'limida API kalitingizni saqlang."
+    );
+    err.status = 400;
+    throw err;
   }
   return new GoogleGenAI({
-    apiKey: apiKey || '',
+    apiKey,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+}
+
+function formatAiErrorMessage(err: any): string {
+  const raw = String(err?.message || err || '');
+  const status = Number(err?.status || err?.code || 0);
+  if (status === 403 || /PERMISSION_DENIED|ACCESS_DENIED|Permission denied on the service/i.test(raw)) {
+    return "AI API kalitiga ruxsat berilmagan (403). Admin panel → «Sozlamalar» → «AI kaliti» bo'limida Google AI Studio (yoki OpenAI / Groq) API kalitini tekshirib qayta saqlang.";
+  }
+  if (status === 401 || /API_KEY_INVALID|invalid api key|incorrect api key|unauthorized/i.test(raw)) {
+    return "AI API kaliti yaroqsiz. Admin panel → «Sozlamalar» → «AI kaliti» bo'limidan to'g'ri kalitni kiriting.";
+  }
+  if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(raw)) {
+    return "AI so'rov limiti vaqtincha tugadi (429). Biroz kuting yoki boshqa API kalit ulang.";
+  }
+  if (status === 503 || /UNAVAILABLE|high demand|overloaded/i.test(raw)) {
+    return "AI serveri hozir vaqtincha band. Bir necha soniyadan so'ng qayta urinib ko'ring.";
+  }
+  if (status === 404 || /NOT_FOUND/i.test(raw)) {
+    return "Tanlangan AI modeli topilmadi (404). Admin panel → «Sozlamalar» → «AI kaliti» bo'limida kalitni qayta saqlab ko'ring.";
+  }
+  return raw || "AI xizmatiga ulanib bo'lmadi.";
 }
 
 async function generateContentWithRetry(
@@ -2423,7 +2448,12 @@ async function generateContentWithRetry(
 // ================= UNIVERSAL AI PROVAYDER (admin kiritgan kalit bo'yicha) ================= //
 type AiKind = 'gemini' | 'openai' | 'anthropic';
 const AI_PROVIDERS: Record<AiProviderId, { label: string; kind: AiKind; baseUrl: string; prefer: RegExp[] }> = {
-  gemini: { label: 'Google Gemini', kind: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', prefer: [/flash-lite/i, /flash/i, /gemini/i] },
+  gemini: {
+    label: 'Google Gemini',
+    kind: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    prefer: [/^gemini-2\.5-flash$/i, /^gemini-2\.5-flash-lite$/i, /^gemini-2\.0-flash$/i, /flash-lite/i, /flash/i, /gemini/i],
+  },
   openai: { label: 'OpenAI', kind: 'openai', baseUrl: 'https://api.openai.com/v1', prefer: [/^gpt-4o-mini$/i, /^gpt-4\.1-mini$/i, /^gpt-4o$/i, /^gpt-/i] },
   anthropic: { label: 'Anthropic Claude', kind: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', prefer: [/haiku/i, /sonnet/i, /claude/i] },
   groq: { label: 'Groq', kind: 'openai', baseUrl: 'https://api.groq.com/openai/v1', prefer: [/llama-3\.3-70b/i, /llama/i, /./] },
@@ -2468,7 +2498,10 @@ async function listAndPickAiModel(provider: AiProviderId, key: string): Promise<
   const p = AI_PROVIDERS[provider];
   const res = await fetchWithTimeout(p.baseUrl + '/models', { headers: aiAuthHeaders(provider, key) }, 15000);
   if (!res.ok) {
-    const err: any = new Error(p.label + ': ' + res.status);
+    const suffix = res.status === 403 && p.kind === 'gemini'
+      ? " (Kalitda Generative Language API ruxsati yo'q — Google AI Studio'dan yangi kalit yarating)"
+      : '';
+    const err: any = new Error(p.label + ': ' + res.status + suffix);
     err.status = res.status;
     throw err;
   }
@@ -2481,7 +2514,7 @@ async function listAndPickAiModel(provider: AiProviderId, key: string): Promise<
   } else {
     ids = (data.data || data.models || []).map((m: any) => String(m.id || m.name || ''));
   }
-  ids = ids.filter(Boolean).filter((id) => !/embed|whisper|tts|audio|image|dall-e|moderation|vision-only|guard|realtime|transcribe/i.test(id));
+  ids = ids.filter(Boolean).filter((id) => !/embed|whisper|tts|audio|image|dall-e|moderation|vision-only|guard|realtime|transcribe|robotics|computer-use|deep-research/i.test(id));
   if (ids.length === 0) throw new Error(p.label + ': matn modeli topilmadi');
   for (const rx of p.prefer) {
     const hit = ids.find((id) => rx.test(id));
@@ -2535,6 +2568,69 @@ function extractJsonObject(text: string): any {
   }
 }
 
+/** Tanlangan provayder orqali matn javobi oladi. Admin kaliti bo'lmasa — server GEMINI_API_KEY. */
+async function aiGenerateText(opts: { system: string; prompt: string }): Promise<string> {
+  if (!aiConfig.apiKey || !aiConfig.provider) {
+    const ai = getGeminiClient();
+    const response = await generateContentWithRetry(ai, {
+      model: 'gemini-4-hydrogen',
+      contents: opts.prompt,
+      config: { systemInstruction: opts.system },
+    });
+    return response.text || '';
+  }
+
+  const provider = aiConfig.provider;
+  const p = AI_PROVIDERS[provider];
+  const key = aiConfig.apiKey;
+  const model = aiConfig.model;
+
+  if (p.kind === 'gemini') {
+    const ai = getGeminiClient(key);
+    const response = await generateContentWithRetry(ai, {
+      model: model || 'gemini-2.5-flash',
+      contents: opts.prompt,
+      config: { systemInstruction: opts.system },
+    });
+    return response.text || '';
+  }
+
+  if (p.kind === 'anthropic') {
+    const res = await fetchWithTimeout(p.baseUrl + '/messages', {
+      method: 'POST',
+      headers: { ...aiAuthHeaders(provider, key), 'content-type': 'application/json' },
+      body: JSON.stringify({ model, max_tokens: 1500, system: opts.system, messages: [{ role: 'user', content: opts.prompt }] }),
+    });
+    if (!res.ok) {
+      const err: any = new Error(p.label + ' ' + res.status + ': ' + (await res.text()).slice(0, 300));
+      err.status = res.status;
+      throw err;
+    }
+    const data: any = await res.json();
+    return (data.content || []).map((c: any) => c.text || '').join('');
+  }
+
+  const res = await fetchWithTimeout(p.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { ...aiAuthHeaders(provider, key), 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      temperature: 0.4,
+      messages: [
+        { role: 'system', content: opts.system },
+        { role: 'user', content: opts.prompt },
+      ],
+    }),
+  });
+  if (!res.ok) {
+    const err: any = new Error(p.label + ' ' + res.status + ': ' + (await res.text()).slice(0, 300));
+    err.status = res.status;
+    throw err;
+  }
+  const data: any = await res.json();
+  return data.choices?.[0]?.message?.content || '';
+}
+
 /** Tanlangan provayder orqali JSON javob oladi. Admin kaliti bo'lmasa — avvalgidek server GEMINI_API_KEY. */
 async function aiGenerateJson(opts: { system: string; prompt: string; geminiSchema?: any }): Promise<any> {
   if (!aiConfig.apiKey || !aiConfig.provider) {
@@ -2554,9 +2650,9 @@ async function aiGenerateJson(opts: { system: string; prompt: string; geminiSche
   const system = opts.system + "\n\nJavobni FAQAT bitta JSON obyekt ko'rinishida qaytaring, boshqa matnsiz.";
 
   if (p.kind === 'gemini') {
-    const ai = new GoogleGenAI({ apiKey: key });
+    const ai = getGeminiClient(key);
     const response = await generateContentWithRetry(ai, {
-      model,
+      model: model || 'gemini-2.5-flash',
       contents: opts.prompt,
       config: { systemInstruction: system, responseMimeType: 'application/json', ...(opts.geminiSchema ? { responseSchema: opts.geminiSchema } : {}) },
     });
@@ -4183,7 +4279,6 @@ app.post('/api/admin/ai-assistant', requireAdminAuth, async (req, res) => {
   if (!prompt) return res.status(400).json({ error: 'Prompt kiritilmadi' });
 
   try {
-    const ai = getGeminiClient();
     const systemInstruction = `
 Siz Namdistribution group (NDGROUP) savdo va distributsiya tizimining Admin AI yordamchisisiz.
 Real tizim ko'rsatkichlari:
@@ -4194,17 +4289,24 @@ Real tizim ko'rsatkichlari:
 - SalesDoctor holati: ${salesDocState.connected ? `Ulangan (${salesDocState.baseUrl})` : 'Ulanmagan'}
 Faqat real ma'lumotlarga tayaning, yolg'on ma'lumot qo'shmang.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: String(prompt),
-      config: { systemInstruction },
+    const text = await aiGenerateText({
+      system: systemInstruction,
+      prompt: String(prompt),
     });
 
-    res.json({ text: response.text || 'Tahlil yakunlandi.' });
+    if (aiConfig.lastError) {
+      aiConfig.lastError = null;
+    }
+
+    res.json({ text: text || 'Tahlil yakunlandi.' });
   } catch (err: any) {
+    const friendly = formatAiErrorMessage(err);
+    if (aiConfig.apiKey) {
+      aiConfig.lastError = friendly.slice(0, 300);
+    }
     res.status(502).json({
       error: "AI xizmatiga ulanib bo'lmadi",
-      text: `Xatolik: ${err?.message || 'GEMINI_API_KEY sozlanmagan yoki vaqtinchalik uzilish.'}`,
+      text: `Xatolik: ${friendly}`,
     });
   }
 });
@@ -4214,26 +4316,88 @@ app.post('/api/ai/ocr', requireAdminAuth, async (req, res) => {
   if (!imageBase64) return res.status(400).json({ error: "Rasm ma'lumoti yuborilmadi" });
 
   try {
-    const ai = getGeminiClient();
-    const base64Data = String(imageBase64).replace(/^data:image\/\w+;base64,/, '');
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: {
-        parts: [
-          { inlineData: { mimeType: 'image/jpeg', data: base64Data } },
-          {
-            text: `Ushbu mahsulot yoki shtrix-kod rasmini tahlil qiling va JSON qaytaring:
-            { "detectedName": "", "barcode": "", "confidence": 0.0, "suggestedPrice": 0 }`,
-          },
-        ],
-      },
-      config: { responseMimeType: 'application/json' },
-    });
-    const parsed = JSON.parse(response.text || '{}');
+    const rawStr = String(imageBase64);
+    const mimeMatch = rawStr.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+    const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const base64Data = rawStr.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+    const ocrPrompt = `Ushbu mahsulot yoki shtrix-kod rasmini tahlil qiling va FAQAT JSON qaytaring:
+            { "detectedName": "", "barcode": "", "confidence": 0.0, "suggestedPrice": 0 }`;
+
+    let parsed: any = {};
+    if (aiConfig.apiKey && aiConfig.provider && aiConfig.provider !== 'gemini') {
+      const p = AI_PROVIDERS[aiConfig.provider];
+      if (p.kind === 'anthropic') {
+        const resApi = await fetchWithTimeout(p.baseUrl + '/messages', {
+          method: 'POST',
+          headers: { ...aiAuthHeaders(aiConfig.provider, aiConfig.apiKey), 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model: aiConfig.model,
+            max_tokens: 800,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64Data } },
+                  { type: 'text', text: ocrPrompt },
+                ],
+              },
+            ],
+          }),
+        });
+        if (!resApi.ok) {
+          const err: any = new Error(p.label + ' ' + resApi.status + ': ' + (await resApi.text()).slice(0, 300));
+          err.status = resApi.status;
+          throw err;
+        }
+        const data: any = await resApi.json();
+        parsed = extractJsonObject((data.content || []).map((c: any) => c.text || '').join(''));
+      } else {
+        const resApi = await fetchWithTimeout(p.baseUrl + '/chat/completions', {
+          method: 'POST',
+          headers: { ...aiAuthHeaders(aiConfig.provider, aiConfig.apiKey), 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model: aiConfig.model,
+            temperature: 0.2,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: ocrPrompt },
+                  { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64Data}` } },
+                ],
+              },
+            ],
+          }),
+        });
+        if (!resApi.ok) {
+          const err: any = new Error(p.label + ' ' + resApi.status + ': ' + (await resApi.text()).slice(0, 300));
+          err.status = resApi.status;
+          throw err;
+        }
+        const data: any = await resApi.json();
+        parsed = extractJsonObject(data.choices?.[0]?.message?.content || '{}');
+      }
+    } else {
+      const useAdminGemini = aiConfig.provider === 'gemini' && aiConfig.apiKey;
+      const ai = useAdminGemini ? getGeminiClient(aiConfig.apiKey) : getGeminiClient();
+      const model = useAdminGemini ? aiConfig.model || 'gemini-2.5-flash' : 'gemini-4-hydrogen';
+      const response = await generateContentWithRetry(ai, {
+        model,
+        contents: {
+          parts: [
+            { inlineData: { mimeType, data: base64Data } },
+            { text: ocrPrompt },
+          ],
+        },
+        config: { responseMimeType: 'application/json' },
+      });
+      parsed = extractJsonObject(response.text || '{}');
+    }
+
     addAuditLog('AI_OCR_SCAN', 'AI', `OCR skan: ${parsed.detectedName || 'Noma‘lum'}`);
     res.json(parsed);
   } catch (err: any) {
-    res.status(502).json({ error: err?.message || "OCR xizmati ishlamadi." });
+    res.status(502).json({ error: formatAiErrorMessage(err) });
   }
 });
 
@@ -4246,7 +4410,6 @@ app.post('/api/ai/sales-forecast', requireAdminAuth, async (_req, res) => {
   }
 
   try {
-    const ai = getGeminiClient();
     const prompt = `
     Namdistribution group (NDGROUP) real ombor qoldiqlari:
     ${JSON.stringify(
@@ -4261,18 +4424,18 @@ app.post('/api/ai/sales-forecast', requireAdminAuth, async (_req, res) => {
     )}
     JSON formatda 7 kunlik talab prognozini qaytaring: { "forecast": [...], "overallAiSummary": "" }`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: { responseMimeType: 'application/json' },
+    const parsed = await aiGenerateJson({
+      system: "Siz NDGROUP ombor va savdo tahlilchisisiz. Faqat berilgan real ma'lumotlar asosida qisqa va aniq 7 kunlik talab prognozini JSON formatda bering.",
+      prompt,
     });
 
-    res.json(JSON.parse(response.text || '{}'));
+    res.json(parsed);
   } catch (err: any) {
+    const friendly = formatAiErrorMessage(err);
     res.status(502).json({
-      error: err?.message || 'AI prognoz xizmati ishlamadi.',
+      error: friendly,
       forecast: [],
-      overallAiSummary: "AI prognoz olishda xatolik yuz berdi (GEMINI_API_KEY tekshiring).",
+      overallAiSummary: friendly,
     });
   }
 });
@@ -4280,7 +4443,6 @@ app.post('/api/ai/sales-forecast', requireAdminAuth, async (_req, res) => {
 app.post('/api/ai/marketing-campaign', requireAdminAuth, async (req, res) => {
   const { topic, channel, targetAudience } = req.body || {};
   try {
-    const ai = getGeminiClient();
     const prompt = `
     Namdistribution group (NDGROUP) kompaniyasi uchun mijozlarga xabar tayyorlang:
     Mavzu: ${topic || 'Yangi yetkazib berish'}
@@ -4288,16 +4450,15 @@ app.post('/api/ai/marketing-campaign', requireAdminAuth, async (req, res) => {
     Auditoriya: ${targetAudience || 'Hamkor do‘konlar'}
     JSON: { "title": "", "content": "", "suggestedDiscount": "", "callToAction": "" }`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: { responseMimeType: 'application/json' },
+    const parsed = await aiGenerateJson({
+      system: "Siz NDGROUP marketing mutaxassisisiz. O'zbek tilida jozibali va ishonchli marketing matnini JSON formatda qaytaring.",
+      prompt,
     });
 
-    res.json(JSON.parse(response.text || '{}'));
+    res.json(parsed);
   } catch (err: any) {
     res.status(502).json({
-      error: err?.message || "Marketing matni yaratishda xatolik (GEMINI_API_KEY mavjud emas).",
+      error: formatAiErrorMessage(err),
     });
   }
 });
