@@ -1092,7 +1092,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                   className="relative w-24 h-24 rounded-full bg-white p-1 ring-2 ring-red-600/90 shadow-2xl shadow-[#C8102E]/25 overflow-hidden"
                 >
                   <img
-                    src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+                    src="/brand/nd-logo.webp"
                     alt={brandName}
                     className="w-full h-full object-cover rounded-full"
                   />
@@ -1145,7 +1145,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
               aria-label="Katalogga o'tish"
             >
               <img
-                src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+                src="/brand/nd-logo.webp"
                 alt={brandName}
                 className="w-full h-full object-cover rounded-full"
               />
@@ -2523,7 +2523,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                   <div className="flex items-center gap-3">
                     <div className="w-12 h-12 rounded-full bg-white p-0.5 ring-2 ring-red-600 shrink-0 overflow-hidden">
                       <img
-                        src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+                        src="/brand/nd-logo.webp"
                         alt={brandName}
                         className="w-full h-full object-cover rounded-full"
                       />

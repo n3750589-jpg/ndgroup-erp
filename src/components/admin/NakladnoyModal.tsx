@@ -127,7 +127,7 @@ export const NakladnoyModal: React.FC<NakladnoyModalProps> = ({
           <div className="border-b-2 border-neutral-900 pb-3 flex flex-wrap justify-between items-start gap-4">
             <div className="flex items-center gap-3">
               <img
-                src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+                src="/brand/nd-logo.webp"
                 alt={storeName}
                 className="w-11 h-11 rounded-full object-cover border border-neutral-300 bg-white shrink-0"
               />
@@ -143,6 +143,7 @@ export const NakladnoyModal: React.FC<NakladnoyModalProps> = ({
                 <p className="text-[10px] text-red-600 font-bold mt-0.5">
                   Distributsiya va ulgurji yetkazib berish markazi
                 </p>
+                <p className="text-[10px] italic font-bold text-neutral-700">Doim yangi. Doim ND Group.</p>
               </div>
             </div>
 

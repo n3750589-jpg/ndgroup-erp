@@ -239,7 +239,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             className="flex items-center gap-2 hover:bg-neutral-800/80 px-2 py-1 rounded-lg transition-colors"
           >
             <img
-              src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+              src="/brand/nd-logo.webp"
               alt="Namdistribution group"
               className="w-7 h-7 rounded-full object-cover bg-white ring-1 ring-red-600 shrink-0"
             />
@@ -645,7 +645,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             <div className="text-center space-y-2">
               <div className="w-16 h-16 rounded-full bg-white p-0.5 ring-2 ring-red-600 mx-auto shadow-md overflow-hidden">
                 <img
-                  src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+                  src="/brand/nd-logo.webp"
                   alt="Namdistribution group"
                   className="w-full h-full object-cover rounded-full"
                 />
@@ -653,6 +653,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               <div>
                 <h4 className="font-bold text-slate-900 text-sm">{adminName || 'Bosh Administrator'}</h4>
                 <p className="text-[11px] text-slate-500">{storeSettings.storeName} · {storeSettings.storeBadge}</p>
+                <p className="text-[11px] font-bold italic text-[#C8102E]">Doim yangi. Doim ND Group.</p>
               </div>
             </div>
 

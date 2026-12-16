@@ -145,7 +145,7 @@ export default function App() {
                 className="w-20 h-20 rounded-full bg-white p-0.5 ring-2 ring-red-600 mx-auto shadow-xl overflow-hidden"
               >
                 <img
-                  src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+                  src="/brand/nd-logo.webp"
                   alt="Namdistribution group"
                   className="w-full h-full object-cover rounded-full"
                 />
@@ -153,6 +153,7 @@ export default function App() {
               <div className="text-[11px] font-mono font-bold uppercase tracking-widest text-red-500">
                 Namdistribution group (NDGROUP)
               </div>
+              <div className="text-xs font-bold italic text-neutral-300">Doim yangi. Doim ND Group.</div>
               <h1 className="font-extrabold text-lg text-white tracking-tight">
                 Admin Panelga Kirish
               </h1>
@@ -264,7 +265,7 @@ export default function App() {
             className="w-24 h-24 rounded-full bg-white p-0.5 ring-2 ring-red-600 mx-auto shadow-xl overflow-hidden"
           >
             <img
-              src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+              src="/brand/nd-logo.webp"
               alt="Namdistribution group"
               className="w-full h-full object-cover rounded-full"
             />
@@ -274,6 +275,7 @@ export default function App() {
             <div className="text-[11px] font-mono font-bold uppercase tracking-widest text-red-500">
               {botInfo?.companyName || 'Namdistribution group'} · {botInfo?.badge || 'NDGROUP'}
             </div>
+            <div className="text-xs font-bold italic text-neutral-300">Doim yangi. Doim ND Group.</div>
             <h1 className="text-xl font-extrabold text-white">
               Mijoz Paneliga Kirish
             </h1>

@@ -30,7 +30,7 @@ import {
 import { getAutoProductImage, getTotalStock } from '../../utils/productUtils';
 import { printElementById } from '../../utils/printUtils';
 
-const COMPANY_LOGO_SRC = '/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg';
+const COMPANY_LOGO_SRC = '/brand/nd-logo.webp';
 const MAX_FLYER_PRODUCTS = 20;
 const FRONT_PAGE_MAX = 8;
 
@@ -727,6 +727,7 @@ export const FlyerBuilderModule: React.FC = () => {
                               <div className="text-[10px] font-mono font-bold uppercase tracking-widest text-red-400">
                                 {companyName} · NDGROUP
                               </div>
+                              <div className="text-[11px] font-bold italic text-neutral-200">Doim yangi. Doim ND Group.</div>
                               <h1 className="text-[20px] font-black tracking-tight leading-tight text-white">
                                 {flyerHeadline}
                               </h1>

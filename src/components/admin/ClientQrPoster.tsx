@@ -163,12 +163,13 @@ export const ClientQrPoster: React.FC<ClientQrPosterProps> = ({ theme = 'light' 
           >
             <div className="flex items-center justify-center gap-2">
               <img
-                src="/assets/aistudio/photo_2024-11-12_17-02-54_0aa0e570.jpg"
+                src="/brand/nd-logo.webp"
                 alt="NDGROUP"
                 className="w-7 h-7 rounded-full object-cover border border-red-600"
               />
               <span className="font-black text-xs tracking-tight uppercase">Namdistribution group</span>
             </div>
+            <div className="text-[11px] font-bold italic text-red-600">Doim yangi. Doim ND Group.</div>
 
             <div className="bg-white p-2 rounded-xl border border-slate-200 inline-block">
               {activeQrImg ? (
