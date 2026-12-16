@@ -2457,7 +2457,7 @@ const AI_PROVIDERS: Record<AiProviderId, { label: string; kind: AiKind; baseUrl:
   openai: { label: 'OpenAI', kind: 'openai', baseUrl: 'https://api.openai.com/v1', prefer: [/^gpt-4o-mini$/i, /^gpt-4\.1-mini$/i, /^gpt-4o$/i, /^gpt-/i] },
   anthropic: { label: 'Anthropic Claude', kind: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', prefer: [/haiku/i, /sonnet/i, /claude/i] },
   groq: { label: 'Groq', kind: 'openai', baseUrl: 'https://api.groq.com/openai/v1', prefer: [/llama-3\.3-70b/i, /llama/i, /./] },
-  openrouter: { label: 'OpenRouter', kind: 'openai', baseUrl: 'https://openrouter.ai/api/v1', prefer: [/^openai\/gpt-4o-mini$/i, /^google\/gemini.*flash/i, /./] },
+  openrouter: { label: 'OpenRouter', kind: 'openai', baseUrl: 'https://openrouter.ai/api/v1', prefer: [/^openai\/gpt-4o-mini$/i, /^google\/gemini.*flash/i, /:free$/i, /./] },
   deepseek: { label: 'DeepSeek', kind: 'openai', baseUrl: 'https://api.deepseek.com/v1', prefer: [/^deepseek-chat$/i, /deepseek/i] },
   xai: { label: 'xAI Grok', kind: 'openai', baseUrl: 'https://api.x.ai/v1', prefer: [/grok.*mini/i, /grok/i] },
   mistral: { label: 'Mistral', kind: 'openai', baseUrl: 'https://api.mistral.ai/v1', prefer: [/mistral-small-latest/i, /mistral-large-latest/i, /mistral/i] },
@@ -2473,7 +2473,7 @@ function guessAiProviders(key: string): AiProviderId[] {
   if (k.startsWith('xai-')) return ['xai'];
   if (/^sk-(proj|svcacct|admin)-/.test(k)) return ['openai'];
   if (k.startsWith('sk-')) return ['openai', 'deepseek'];
-  return ['mistral', 'openai', 'deepseek', 'groq', 'openrouter', 'anthropic', 'gemini'];
+  return ['gemini', 'mistral', 'openai', 'deepseek', 'groq', 'anthropic', 'openrouter'];
 }
 
 function aiAuthHeaders(provider: AiProviderId, key: string): Record<string, string> {
@@ -2493,9 +2493,17 @@ async function fetchWithTimeout(url: string, init: RequestInit, ms = 20000) {
   }
 }
 
-/** Provayderning modellar ro'yxatini olib, eng mosini tanlaydi. Kalit noto'g'ri bo'lsa xato tashlaydi. */
-async function listAndPickAiModel(provider: AiProviderId, key: string): Promise<string> {
+/** Provayderning modellar ro'yxatini olib, eng mosini (va zaxiralarini) tanlaydi. Kalit noto'g'ri bo'lsa xato tashlaydi. */
+async function listProviderModels(provider: AiProviderId, key: string): Promise<string[]> {
   const p = AI_PROVIDERS[provider];
+  if (provider === 'openrouter') {
+    const authRes = await fetchWithTimeout(p.baseUrl + '/auth/key', { headers: aiAuthHeaders(provider, key) }, 15000);
+    if (!authRes.ok) {
+      const err: any = new Error("OpenRouter: " + authRes.status + " (API kalit noto'g'ri yoki faol emas)");
+      err.status = authRes.status;
+      throw err;
+    }
+  }
   const res = await fetchWithTimeout(p.baseUrl + '/models', { headers: aiAuthHeaders(provider, key) }, 15000);
   if (!res.ok) {
     const suffix = res.status === 403 && p.kind === 'gemini'
@@ -2516,20 +2524,84 @@ async function listAndPickAiModel(provider: AiProviderId, key: string): Promise<
   }
   ids = ids.filter(Boolean).filter((id) => !/embed|whisper|tts|audio|image|dall-e|moderation|vision-only|guard|realtime|transcribe|robotics|computer-use|deep-research/i.test(id));
   if (ids.length === 0) throw new Error(p.label + ': matn modeli topilmadi');
+  const ordered: string[] = [];
   for (const rx of p.prefer) {
-    const hit = ids.find((id) => rx.test(id));
-    if (hit) return hit;
+    for (const id of ids) {
+      if (rx.test(id) && !ordered.includes(id)) ordered.push(id);
+    }
   }
-  return ids[0];
+  for (const id of ids) {
+    if (!ordered.includes(id)) ordered.push(id);
+  }
+  return ordered;
 }
 
-/** Kalitni tekshiradi: provayderni aniqlaydi va modelni tanlaydi. */
+async function pingAiModel(provider: AiProviderId, key: string, model: string): Promise<void> {
+  const p = AI_PROVIDERS[provider];
+  if (p.kind === 'gemini') {
+    const ai = getGeminiClient(key);
+    await ai.models.generateContent({
+      model,
+      contents: 'OK',
+      config: { maxOutputTokens: 8 },
+    });
+    return;
+  }
+  if (p.kind === 'anthropic') {
+    const res = await fetchWithTimeout(
+      p.baseUrl + '/messages',
+      {
+        method: 'POST',
+        headers: { ...aiAuthHeaders(provider, key), 'content-type': 'application/json' },
+        body: JSON.stringify({ model, max_tokens: 8, messages: [{ role: 'user', content: 'OK' }] }),
+      },
+      15000
+    );
+    if (!res.ok) {
+      const err: any = new Error(p.label + ' ' + res.status + ': ' + (await res.text()).slice(0, 200));
+      err.status = res.status;
+      throw err;
+    }
+    return;
+  }
+  const res = await fetchWithTimeout(
+    p.baseUrl + '/chat/completions',
+    {
+      method: 'POST',
+      headers: { ...aiAuthHeaders(provider, key), 'content-type': 'application/json' },
+      body: JSON.stringify({ model, max_tokens: 8, messages: [{ role: 'user', content: 'OK' }] }),
+    },
+    15000
+  );
+  if (!res.ok) {
+    const err: any = new Error(p.label + ' ' + res.status + ': ' + (await res.text()).slice(0, 200));
+    err.status = res.status;
+    throw err;
+  }
+}
+
+/** Kalitni tekshiradi: provayderni aniqlaydi, modelni tanlaydi va haqiqiy javob olib sinaydi. */
 async function detectAiProvider(key: string, preferredModel?: string): Promise<{ provider: AiProviderId; model: string }> {
   const errors: string[] = [];
   for (const provider of guessAiProviders(key)) {
     try {
-      const picked = await listAndPickAiModel(provider, key);
-      return { provider, model: preferredModel?.trim() || picked };
+      const models = await listProviderModels(provider, key);
+      const candidates = preferredModel?.trim()
+        ? [preferredModel.trim()]
+        : [
+            ...models.slice(0, 2),
+            ...(provider === 'openrouter' ? models.filter((m) => /:free$/i.test(m)).slice(0, 2) : []),
+          ].filter((v, idx, arr) => arr.indexOf(v) === idx);
+      let lastModelErr: any;
+      for (const candidate of candidates) {
+        try {
+          await pingAiModel(provider, key, candidate);
+          return { provider, model: candidate };
+        } catch (mErr: any) {
+          lastModelErr = mErr;
+        }
+      }
+      throw lastModelErr || new Error(AI_PROVIDERS[provider].label + ': model javob bermadi');
     } catch (err: any) {
       errors.push(String(err?.message || err));
     }
@@ -3563,7 +3635,7 @@ app.get('/api/ai-config', requireAdminAuth, (_req, res) => {
 });
 
 app.put('/api/ai-config', requireAdminAuth, async (req, res) => {
-  const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+  const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim().replace(/^["']|["']$/g, '') : '';
   const model = typeof req.body?.model === 'string' ? req.body.model.trim().slice(0, 120) : '';
   if (!apiKey && !model) {
     return res.status(400).json({ error: 'AI API kalitini kiriting' });
@@ -3604,11 +3676,12 @@ app.post('/api/ai-config/test', requireAdminAuth, async (_req, res) => {
       prompt: 'Faqat {"reply": "AI ishlayapti"} JSON qaytaring.',
     });
     aiConfig.lastError = null;
+    saveCatalogCache();
     res.json({ ok: true, reply: String(out?.reply || '').slice(0, 200), status: getAiConfigStatus() });
   } catch (err: any) {
-    aiConfig.lastError = String(err?.message || 'Xatolik').slice(0, 300);
+    aiConfig.lastError = formatAiErrorMessage(err).slice(0, 300);
     saveCatalogCache();
-    res.status(502).json({ ok: false, error: aiConfig.lastError });
+    res.status(502).json({ ok: false, error: aiConfig.lastError, status: getAiConfigStatus() });
   }
 });
 

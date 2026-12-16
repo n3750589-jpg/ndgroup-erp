@@ -649,7 +649,7 @@ export async function deleteAiConfig(): Promise<AiConfigStatus> {
   return parseJsonOrThrow(res);
 }
 
-export async function testAiConfig(): Promise<{ ok: boolean; reply?: string; error?: string }> {
+export async function testAiConfig(): Promise<{ ok: boolean; reply?: string; error?: string; status?: AiConfigStatus }> {
   const res = await apiFetch('/api/ai-config/test', { method: 'POST' });
   return parseJsonOrThrow(res);
 }

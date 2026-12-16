@@ -55,8 +55,11 @@ const AiKeyCard: React.FC = () => {
     setNotice(null);
     try {
       const res = await testAiConfig();
+      if (res.status) setStatus(res.status);
+      else fetchAiConfig().then(setStatus).catch(() => {});
       setNotice(res.ok ? { ok: true, text: `AI javob berdi: «${res.reply || 'OK'}»` } : { ok: false, text: res.error || 'AI javob bermadi' });
     } catch (err: any) {
+      fetchAiConfig().then(setStatus).catch(() => {});
       setNotice({ ok: false, text: err?.message || 'AI javob bermadi' });
     } finally {
       setBusy(null);
@@ -88,10 +91,14 @@ const AiKeyCard: React.FC = () => {
         </div>
         <span
           className={`shrink-0 text-[11px] font-black px-2.5 py-1 rounded-full ${
-            status?.configured ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+            status?.configured && !status?.lastError
+              ? 'bg-emerald-100 text-emerald-700'
+              : status?.lastError
+              ? 'bg-amber-100 text-amber-800'
+              : 'bg-rose-100 text-rose-700'
           }`}
         >
-          {status?.configured ? 'Ulangan' : 'Ulanmagan'}
+          {status?.configured && !status?.lastError ? 'Ulangan' : status?.lastError ? 'Kalitda xatolik' : 'Ulanmagan'}
         </span>
       </div>
 
