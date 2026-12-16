@@ -158,6 +158,32 @@ export const ProductManagement: React.FC = () => {
     }
   };
 
+  const handleToggleCategoryTop = async (c: Category) => {
+    setIsUpdatingVisibility(true);
+    try {
+      const updated = await updateCategory(c.id, { isTop: !c.isTop });
+      setCategories((prev) => prev.map((item) => (item.id === c.id ? updated : item)));
+      setSyncMessage(`"${c.nameUz}" ${!c.isTop ? 'TOP kategoriya qilindi.' : "TOP ro'yxatidan olindi."}`);
+    } catch (err: any) {
+      setSyncMessage(`Xatolik: ${err?.message || "TOP holatini o'zgartirib bo'lmadi"}`);
+    } finally {
+      setIsUpdatingVisibility(false);
+    }
+  };
+
+  const handleToggleProductTop = async (p: Product) => {
+    setIsUpdatingVisibility(true);
+    try {
+      const updated = await updateProduct(p.id, { isPopular: !p.isPopular });
+      setProducts((prev) => prev.map((item) => (item.id === p.id ? updated : item)));
+      setSyncMessage(`"${p.nameUz}" ${!p.isPopular ? 'TOP mahsulot qilindi.' : "TOP ro'yxatidan olindi."}`);
+    } catch (err: any) {
+      setSyncMessage(`Xatolik: ${err?.message || "TOP holatini o'zgartirib bo'lmadi"}`);
+    } finally {
+      setIsUpdatingVisibility(false);
+    }
+  };
+
   const handleToggleSingleCategoryVisibility = async (c: Category) => {
     setIsUpdatingVisibility(true);
     try {
@@ -656,7 +682,24 @@ export const ProductManagement: React.FC = () => {
                             className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
                           />
                         </td>
-                        <td className="p-2.5 font-bold text-slate-900">{cat.nameUz}</td>
+                        <td className="p-2.5 font-bold text-slate-900">
+                          <div className="flex items-center gap-2">
+                            <span>{cat.nameUz}</span>
+                            <button
+                              type="button"
+                              disabled={isUpdatingVisibility}
+                              onClick={() => handleToggleCategoryTop(cat)}
+                              title="Mijoz panelida TOP qatorida ko'rsatish"
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-black border cursor-pointer disabled:opacity-50 ${
+                                cat.isTop
+                                  ? 'bg-amber-400 text-amber-950 border-amber-500'
+                                  : 'bg-white text-slate-400 border-slate-300 hover:text-amber-700 hover:border-amber-400'
+                              }`}
+                            >
+                              ★ TOP
+                            </button>
+                          </div>
+                        </td>
                         <td className="p-2.5 text-center font-mono tabular-nums text-slate-600">
                           {catProducts.length}
                         </td>
@@ -1029,6 +1072,19 @@ export const ProductManagement: React.FC = () => {
                                 Kategoriya o&apos;chirilgan
                               </span>
                             )}
+                            <button
+                              type="button"
+                              disabled={isUpdatingVisibility}
+                              onClick={() => handleToggleProductTop(p)}
+                              title="Mijoz panelida TOP belgisi bilan ko'rsatish"
+                              className={`text-[9px] font-black px-1.5 rounded border cursor-pointer disabled:opacity-50 ${
+                                p.isPopular
+                                  ? 'bg-amber-400 text-amber-950 border-amber-500'
+                                  : 'bg-white text-slate-400 border-slate-300 hover:text-amber-700 hover:border-amber-400'
+                              }`}
+                            >
+                              ★ TOP
+                            </button>
                           </div>
                         </div>
                       </div>

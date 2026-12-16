@@ -700,6 +700,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   }).sort(
     (a, b) =>
       (categoryOrder.get(a.categoryId) ?? 9999) - (categoryOrder.get(b.categoryId) ?? 9999) ||
+      Number(Boolean(b.isPopular)) - Number(Boolean(a.isPopular)) ||
       a.nameUz.localeCompare(b.nameUz)
   );
 
@@ -1325,88 +1326,147 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                   </div>
                 )}
 
-                {/* Filtr: Hammasi · Aksiya · brendlar · kategoriyalar */}
-                <div className="flex flex-wrap gap-1.5 py-1">
-                  <button
-                    onClick={() => setSelectedCategory('all')}
-                    className={`relative px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                      selectedCategory === 'all'
-                        ? 'text-white'
-                        : 'bg-white text-neutral-700 border border-neutral-200 hover:border-neutral-300'
-                    }`}
-                  >
-                    {selectedCategory === 'all' && (
-                      <motion.span
-                        layoutId="activeCategoryBg"
-                        transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                        className="absolute inset-0 bg-[#C8102E] rounded-xl shadow-sm shadow-[#C8102E]/20"
-                      />
-                    )}
-                    <span className="relative z-10 tabular-nums">Hammasi ({brandScopedProducts.length})</span>
-                  </button>
-
-                  {hasPromoProducts && (
+                {/* Filtr: yumaloq, o'zi sekin aylanib turadigan qatorlar (bosilganda to'xtaydi) */}
+                {(() => {
+                  const firstImageOf = (list: Product[]) => {
+                    const withImg = list.find((p) => getAutoProductImage(p));
+                    return withImg ? getAutoProductImage(withImg) : '';
+                  };
+                  const productsOfBrand = (b: PartnerBrand) => {
+                    const ids = new Set(b.categoryIds || []);
+                    const bn = b.name.trim().toLowerCase();
+                    return availableProducts.filter((p) =>
+                      ids.size > 0 ? ids.has(p.categoryId) : Boolean(p.brand && p.brand.toLowerCase().includes(bn))
+                    );
+                  };
+                  const topBrands = partnerBrands.filter((b) => b.active !== false);
+                  const topCats = visibleCategories.filter((c) => c.isTop);
+                  const otherCats = visibleCategories.filter((c) => !c.isTop);
+                  const circle = (opts: {
+                    key: string;
+                    label: string;
+                    img?: string;
+                    active: boolean;
+                    top?: boolean;
+                    emoji?: string;
+                    onClick: () => void;
+                  }) => (
                     <button
+                      key={opts.key}
                       type="button"
-                      onClick={() => setSelectedCategory(selectedCategory === 'promo' ? 'all' : 'promo')}
-                      className={`px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
-                        selectedCategory === 'promo'
-                          ? 'bg-amber-500 text-white border-amber-500'
-                          : 'bg-amber-50 text-amber-800 border-amber-300'
-                      }`}
+                      onClick={opts.onClick}
+                      className="w-[68px] shrink-0 flex flex-col items-center gap-1 cursor-pointer"
                     >
-                      🔥 Aksiya
-                    </button>
-                  )}
-
-                  {partnerBrands
-                    .filter((b) => b.active !== false)
-                    .map((b) => {
-                      const active = selectedBrandId === b.id;
-                      return (
-                        <button
-                          key={'brand_' + b.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedBrandId(active ? null : b.id);
-                            setSelectedCategory('all');
-                            setSearchQuery('');
-                          }}
-                          className={`px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
-                            active
-                              ? 'bg-[#1E1E1E] text-white border-[#1E1E1E]'
-                              : 'bg-white text-neutral-800 border-neutral-300 hover:border-neutral-400'
-                          }`}
-                        >
-                          {b.name}
-                        </button>
-                      );
-                    })}
-
-                  {visibleCategories.map((c) => {
-                    const active = selectedCategory === c.id;
-                    return (
-                      <button
-                        key={c.id}
-                        onClick={() => setSelectedCategory(c.id)}
-                        className={`relative px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                          active
-                            ? 'text-white'
-                            : 'bg-white text-neutral-700 border border-neutral-200 hover:border-neutral-300'
+                      <span
+                        className={`relative w-[60px] h-[60px] rounded-full bg-white flex items-center justify-center overflow-hidden border-2 transition-colors ${
+                          opts.active ? 'border-[#C8102E] ring-2 ring-[#C8102E]/25' : opts.top ? 'border-amber-400' : 'border-neutral-200'
                         }`}
                       >
-                        {active && (
-                          <motion.span
-                            layoutId="activeCategoryBg"
-                            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                            className="absolute inset-0 bg-[#C8102E] rounded-xl shadow-sm shadow-[#C8102E]/20"
-                          />
+                        {opts.img ? (
+                          <img src={opts.img} alt="" referrerPolicy="no-referrer" className="w-full h-full object-contain p-1.5" />
+                        ) : opts.emoji ? (
+                          <span className="text-2xl">{opts.emoji}</span>
+                        ) : (
+                          <span className="text-sm font-black text-neutral-700">{opts.label.slice(0, 2).toUpperCase()}</span>
                         )}
-                        <span className="relative z-10">{c.nameUz}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                      </span>
+                      {opts.top && (
+                        <span className="-mt-3 relative z-10 bg-amber-400 text-amber-950 text-[8px] font-black px-1.5 rounded-full border border-white leading-[14px]">
+                          ★ TOP
+                        </span>
+                      )}
+                      <span
+                        className={`text-[10px] leading-tight text-center line-clamp-2 font-bold ${
+                          opts.active ? 'text-[#C8102E]' : 'text-neutral-800'
+                        }`}
+                      >
+                        {opts.label}
+                      </span>
+                    </button>
+                  );
+                  const isAll = selectedCategory === 'all' && !selectedBrandId;
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between px-0.5">
+                        <span className="text-xs font-extrabold text-neutral-900">⭐ TOP kategoriyalar</span>
+                        {!isAll && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedBrandId(null);
+                              setSelectedCategory('all');
+                            }}
+                            className="text-[11px] font-bold text-[#C8102E] cursor-pointer"
+                          >
+                            Hammasi ({availableProducts.length})
+                          </button>
+                        )}
+                      </div>
+                      <AutoScrollRow>
+                        {circle({
+                          key: 'all',
+                          label: `Hammasi`,
+                          emoji: '🛒',
+                          active: isAll,
+                          onClick: () => {
+                            setSelectedBrandId(null);
+                            setSelectedCategory('all');
+                            setSearchQuery('');
+                          },
+                        })}
+                        {hasPromoProducts &&
+                          circle({
+                            key: 'promo',
+                            label: 'Aksiya',
+                            emoji: '🔥',
+                            active: selectedCategory === 'promo',
+                            onClick: () => setSelectedCategory(selectedCategory === 'promo' ? 'all' : 'promo'),
+                          })}
+                        {topBrands.map((b) =>
+                          circle({
+                            key: 'b_' + b.id,
+                            label: b.name,
+                            img: b.logoUrl || firstImageOf(productsOfBrand(b)),
+                            top: true,
+                            active: selectedBrandId === b.id,
+                            onClick: () => {
+                              setSelectedBrandId(selectedBrandId === b.id ? null : b.id);
+                              setSelectedCategory('all');
+                              setSearchQuery('');
+                            },
+                          })
+                        )}
+                        {topCats.map((c) =>
+                          circle({
+                            key: 'tc_' + c.id,
+                            label: c.nameUz,
+                            img: firstImageOf(brandScopedProducts.filter((p) => p.categoryId === c.id)),
+                            top: true,
+                            active: selectedCategory === c.id,
+                            onClick: () => setSelectedCategory(selectedCategory === c.id ? 'all' : c.id),
+                          })
+                        )}
+                      </AutoScrollRow>
+
+                      {otherCats.length > 0 && (
+                        <>
+                          <div className="text-xs font-extrabold text-neutral-900 px-0.5 pt-1">Kategoriyalar</div>
+                          <AutoScrollRow>
+                            {otherCats.map((c) =>
+                              circle({
+                                key: 'c_' + c.id,
+                                label: c.nameUz,
+                                img: firstImageOf(brandScopedProducts.filter((p) => p.categoryId === c.id)),
+                                active: selectedCategory === c.id,
+                                onClick: () => setSelectedCategory(selectedCategory === c.id ? 'all' : c.id),
+                              })
+                            )}
+                          </AutoScrollRow>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {loadError && (
                   <div className="bg-red-50 border border-red-200 text-red-800 p-3.5 rounded-2xl text-xs font-semibold flex items-center gap-2">
@@ -1482,6 +1542,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           {p.isPromotional && !isOutOfStock && (
                             <span className="absolute top-3 left-3 bg-[#C8102E] text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md z-10 tracking-wide">
                               AKSIYA
+                            </span>
+                          )}
+                          {p.isPopular && !isOutOfStock && (
+                            <span className={`absolute ${p.isPromotional ? 'top-9' : 'top-3'} left-3 bg-amber-400 text-amber-950 text-[10px] font-black px-1.5 py-0.5 rounded-md z-10 tracking-wide shadow-sm`}>
+                              ★ TOP
                             </span>
                           )}
 
@@ -2798,3 +2863,52 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     </div>
   );
 };
+
+
+/**
+ * Gorizontal qator: o'zi sekin aylanib turadi, foydalanuvchi tegsa 4 soniya to'xtaydi,
+ * oxiriga yetganda boshiga qaytadi. "Kamroq harakat" sozlamasida aylanmaydi.
+ */
+function AutoScrollRow({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const pausedUntil = useRef(0);
+  const reduce = useReducedMotion();
+  useEffect(() => {
+    if (reduce) return;
+    const el = ref.current;
+    if (!el) return;
+    const pause = () => {
+      pausedUntil.current = Date.now() + 4000;
+    };
+    el.addEventListener('pointerdown', pause, { passive: true });
+    el.addEventListener('touchstart', pause, { passive: true });
+    el.addEventListener('wheel', pause, { passive: true });
+    let pos = el.scrollLeft;
+    const id = window.setInterval(() => {
+      if (!el || Date.now() < pausedUntil.current) {
+        pos = el.scrollLeft;
+        return;
+      }
+      if (el.scrollWidth - el.clientWidth < 4) return;
+      if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 2) {
+        pausedUntil.current = Date.now() + 1500;
+        el.scrollTo({ left: 0, behavior: 'smooth' });
+        pos = 0;
+        return;
+      }
+      pos += 0.5;
+      el.scrollLeft = pos;
+    }, 30);
+    return () => {
+      window.clearInterval(id);
+      el.removeEventListener('pointerdown', pause);
+      el.removeEventListener('touchstart', pause);
+      el.removeEventListener('wheel', pause);
+    };
+  }, [reduce]);
+  return (
+    <div ref={ref} className="flex gap-2 overflow-x-auto no-scrollbar py-1 px-0.5">
+      {children}
+    </div>
+  );
+}

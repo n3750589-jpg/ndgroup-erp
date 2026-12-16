@@ -1755,6 +1755,10 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
     const existingHiddenCategoryIds = new Set(
       categories.filter((c) => Boolean(c.isHidden)).map((c) => c.id)
     );
+    // Admin belgilagan TOP kategoriyalar sinxronlashdan keyin ham saqlanadi
+    const existingTopCategoryIds = new Set(
+      categories.filter((c) => Boolean(c.isTop)).map((c) => c.id)
+    );
 
     const activeCategories: Category[] = sdCategories
       .filter((c: any) => c.active !== 'N')
@@ -1768,6 +1772,7 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
           icon: 'Package',
           slug: String(c.SD_id),
           isHidden: existingHiddenCategoryIds.has(catId),
+          isTop: existingTopCategoryIds.has(catId),
           salesDocId: String(c.SD_id),
           salesDocCode1C: c.code_1C ? String(c.code_1C) : undefined,
         };
@@ -1989,12 +1994,16 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
 
     const existingCustomImagesById = new Map<string, string>();
     const existingHiddenProductIds = new Set<string>();
+    const existingTopProductIds = new Set<string>();
     for (const oldProd of products) {
       if (oldProd.image && oldProd.image.startsWith('data:image/')) {
         existingCustomImagesById.set(oldProd.id, oldProd.image);
       }
       if (oldProd.isHidden) {
         existingHiddenProductIds.add(oldProd.id);
+      }
+      if (oldProd.isPopular) {
+        existingTopProductIds.add(oldProd.id);
       }
     }
 
@@ -2049,6 +2058,7 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
           description: p.description_uz || p.description_ru || p.description || '',
           expiryDays: 0,
           isHidden: existingHiddenProductIds.has(prodId),
+          isPopular: existingTopProductIds.has(prodId),
           stockByBranch: stockObj,
           minStockAlert: 10,
           tags: [],
@@ -3357,6 +3367,7 @@ app.put('/api/categories/:id', requireAdminAuth, (req, res) => {
     ...categories[idx],
     ...(typeof body.nameUz === 'string' && body.nameUz.trim() ? { nameUz: body.nameUz.trim() } : {}),
     ...(typeof body.isHidden === 'boolean' ? { isHidden: body.isHidden } : {}),
+    ...(typeof body.isTop === 'boolean' ? { isTop: body.isTop } : {}),
   };
   addAuditLog(
     'UPDATE_CATEGORY',

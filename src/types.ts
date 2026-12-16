@@ -29,6 +29,8 @@ export interface Category {
   icon: string;
   slug: string;
   isHidden?: boolean;
+  /** Admin belgilagan TOP kategoriya — mijoz panelida birinchi qatorda, TOP belgisi bilan */
+  isTop?: boolean;
   salesDocId?: string;
   salesDocCode1C?: string;
 }
