@@ -410,6 +410,40 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [myOrders, setMyOrders] = useState<Order[]>([]);
   const [isTermsAccepted, setIsTermsAccepted] = useState(false);
+  const termsKey = 'tg_terms_ok_' + String(systemSettings.checkoutNoticeText || '').length + '_' + String(systemSettings.checkoutNoticeText || '').slice(0, 40);
+  const termsRemembered = (() => {
+    try { return localStorage.getItem('tg_terms_ok') === termsKey; } catch { return false; }
+  })();
+  const termsOk = isTermsAccepted || termsRemembered;
+
+  // Telegram orqali raqamni bitta tugma bilan olish (Bot API 6.9+). Ishlamasa — qo'lda yoziladi.
+  const [contactNotice, setContactNotice] = useState<string | null>(null);
+  const requestTelegramPhone = () => {
+    const tg = (window as any).Telegram?.WebApp;
+    if (!tg || typeof tg.requestContact !== 'function') {
+      setContactNotice("Telegram'ning bu versiyasida raqam ulashib bo'lmaydi — qo'lda yozing.");
+      return;
+    }
+    try {
+      tg.requestContact((shared: boolean, res: any) => {
+        if (!shared) {
+          setContactNotice('Raqam ulashilmadi — qo\'lda yozishingiz mumkin.');
+          return;
+        }
+        const raw = res?.responseUnsafe?.contact?.phone_number;
+        if (raw) {
+          const phone = String(raw).startsWith('+') ? String(raw) : '+' + String(raw);
+          setCustomerPhone(phone);
+          localStorage.setItem('tg_user_phone', phone);
+          setContactNotice(null);
+        } else {
+          setContactNotice("Raqam botga yuborildi. Bu yerda ko'rinmasa — qo'lda yozing.");
+        }
+      });
+    } catch {
+      setContactNotice("Raqam olinmadi — qo'lda yozing.");
+    }
+  };
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [cartNotice, setCartNotice] = useState<string | null>(null);
 
@@ -742,6 +776,36 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   const finalCartTotal = Math.max(0, cartSubtotal - discountAmount + deliveryFee);
   const cartTotalItemsCount = cart.reduce((a, b) => a + b.quantity, 0);
 
+  // Telegram'ning pastki katta tugmasi (MainButton): katalogda savat bo'lsa "Savat · N ta · summa"
+  const goToCartRef = useRef<() => void>(() => {});
+  goToCartRef.current = () => setActiveTab('cart');
+  useEffect(() => {
+    const mb = (window as any).Telegram?.WebApp?.MainButton;
+    if (!mb) return;
+    const handler = () => goToCartRef.current();
+    if (activeTab === 'catalog' && cart.length > 0) {
+      try {
+        mb.setParams?.({
+          text:
+            minOrderAmount > 0 && finalCartTotal < minOrderAmount
+              ? `Savat · ${finalCartTotal.toLocaleString('ru-RU')} so'm · yana ${(minOrderAmount - finalCartTotal).toLocaleString('ru-RU')}`
+              : `Savat · ${cartTotalItemsCount} ta · ${finalCartTotal.toLocaleString('ru-RU')} so'm`,
+          color: '#C8102E',
+          text_color: '#FFFFFF',
+          is_visible: true,
+          is_active: true,
+        });
+        mb.onClick?.(handler);
+      } catch {}
+    } else {
+      try { mb.hide?.(); } catch {}
+    }
+    return () => {
+      try { mb.offClick?.(handler); } catch {}
+    };
+  }, [activeTab, cart.length, cartTotalItemsCount, finalCartTotal, minOrderAmount]);
+  const hasTelegramMainButton = Boolean((window as any).Telegram?.WebApp?.initData && (window as any).Telegram?.WebApp?.MainButton);
+
   const applyPromo = () => {
     setPromoFeedback(null);
     const code = promoCode.trim().toUpperCase();
@@ -800,7 +864,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       return;
     }
 
-    if (systemSettings.checkoutNoticeEnabled !== false && systemSettings.checkoutNoticeText && !isTermsAccepted) {
+    if (systemSettings.checkoutNoticeEnabled !== false && systemSettings.checkoutNoticeText && !termsOk) {
       setCartNotice("Shartlarga rozilik katakchasini belgilang!");
       return;
     }
@@ -1065,13 +1129,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
               />
             </motion.button>
             <div className="min-w-0">
-              <div className="font-extrabold text-sm text-white tracking-tight truncate">
+              <div className="font-extrabold text-[13px] text-white tracking-tight leading-tight line-clamp-2">
                 {brandName}
               </div>
-              <div className="text-[11px] text-neutral-400 font-medium truncate">
-                <span className="text-red-500 font-bold">{brandCode}</span>
-                <span aria-hidden="true"> · </span>
-                <span>{customerName}</span>
+              <div className="text-[10px] text-neutral-400 font-semibold italic truncate">
+                Doim yangi. Doim ND Group.
               </div>
             </div>
           </div>
@@ -1102,7 +1164,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
               title="Qo'llanma video"
             >
               <Film className="w-3.5 h-3.5" />
-              <span className="hidden xs:inline sm:inline">Qo&apos;llanma</span>
+              <span>Yo&apos;riqnoma</span>
             </motion.button>
 
             <motion.button
@@ -1113,6 +1175,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
               aria-label="Katalogni yangilash"
             >
               <RefreshCw className={`w-4 h-4 ${isLoadingCatalog ? 'animate-spin' : ''}`} />
+              <span className="sr-only">Yangilash</span>
             </motion.button>
           </div>
         </div>
@@ -1733,6 +1796,17 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           placeholder="+998 90 ..."
                           className="w-full bg-neutral-50 text-xs text-neutral-900 p-3 rounded-xl border border-neutral-300 focus:outline-none focus:border-[#C8102E] font-mono font-bold tabular-nums"
                         />
+                        {!customerPhone.trim() && (
+                          <button
+                            type="button"
+                            onClick={requestTelegramPhone}
+                            className="mt-1.5 w-full min-h-[42px] bg-[#1E1E1E] hover:bg-neutral-800 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Smartphone className="w-4 h-4" />
+                            <span>Telegram raqamimni ulashish</span>
+                          </button>
+                        )}
+                        {contactNotice && <p className="text-[11px] text-neutral-600 mt-1">{contactNotice}</p>}
                       </div>
 
                       <div>
@@ -1845,7 +1919,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       </div>
                     </div>
 
-                    {systemSettings.checkoutNoticeEnabled !== false && systemSettings.checkoutNoticeText && (
+                    {systemSettings.checkoutNoticeEnabled !== false && systemSettings.checkoutNoticeText && !termsRemembered && (
                       <div className="bg-amber-50 border border-amber-300 p-3.5 rounded-2xl space-y-2 text-xs">
                         <div className="flex items-center gap-1.5 font-extrabold text-amber-950">
                           <Info className="w-4 h-4 text-amber-600 shrink-0" />
@@ -1858,7 +1932,13 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           <input
                             type="checkbox"
                             checked={isTermsAccepted}
-                            onChange={(e) => setIsTermsAccepted(e.target.checked)}
+                            onChange={(e) => {
+                              setIsTermsAccepted(e.target.checked);
+                              try {
+                                if (e.target.checked) localStorage.setItem('tg_terms_ok', termsKey);
+                                else localStorage.removeItem('tg_terms_ok');
+                              } catch {}
+                            }}
                             className="mt-0.5 w-4 h-4 accent-[#C8102E] rounded border-neutral-400 shrink-0 cursor-pointer"
                           />
                           <span className="text-xs font-extrabold text-neutral-900 leading-tight">
@@ -2339,7 +2419,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
 
       {/* 3. FLOATING CART DOCK (Always anchored above the fixed bottom footer) */}
       <AnimatePresence>
-        {cart.length > 0 && activeTab === 'catalog' && (
+        {cart.length > 0 && activeTab === 'catalog' && !hasTelegramMainButton && (
           <motion.div
             key="floating-cart-bar"
             initial={{ opacity: 0, y: 20 }}

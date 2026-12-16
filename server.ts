@@ -2627,7 +2627,8 @@ app.get('/api/public/bot-info', (_req, res) => {
     companyName: systemSettings.companyName || 'Namdistribution group',
     badge: 'NDGROUP',
     botConfigured: Boolean(TELEGRAM_BOT_TOKEN),
-    botUsername: cachedBotInfo?.username || null,
+    // Bot hali getMe qilinmagan bo'lsa ham brauzerdan kelgan mijozni rasmiy botga yo'naltirish uchun
+    botUsername: cachedBotInfo?.username || process.env.NDGROUP_TELEGRAM_BOT_USERNAME || 'ndgroup_sales_bot',
     botFirstName: cachedBotInfo?.first_name || null,
     hasGuideVideo: hasConfiguredGuideVideo(),
   });

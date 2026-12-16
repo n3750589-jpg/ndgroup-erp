@@ -282,7 +282,7 @@ export default function App() {
             </p>
           </div>
 
-          {botInfo?.botConfigured && botInfo?.botUsername ? (
+          {botInfo?.botUsername ? (
             <a
               href={`https://t.me/${botInfo.botUsername}`}
               target="_blank"
