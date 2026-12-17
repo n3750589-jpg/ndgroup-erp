@@ -377,6 +377,15 @@ export interface SalesDocBonusItem {
   rawType?: string;
 }
 
+export interface SalesDocDiscountProbeEntry {
+  method: string;
+  endpoint: 'v2' | 'v4';
+  status: 'ok' | 'empty' | 'error';
+  count: number;
+  sampleKeys?: string[];
+  error?: string;
+}
+
 export interface SalesDocConfigStatus {
   configured: boolean;
   connected: boolean;
@@ -396,6 +405,8 @@ export interface SalesDocConfigStatus {
   lastPhotoSyncError?: string | null;
   lastDiscountSyncAt?: string | null;
   lastDiscountSyncNote?: string | null;
+  discountProbeSummary?: SalesDocDiscountProbeEntry[];
+  autoSyncIntervalMinutes?: number;
   syncedCounts: {
     categories: number;
     products: number;
@@ -443,6 +454,10 @@ export interface QtyDiscountRule {
   source?: 'manual' | 'salesdoc';
   /** SalesDoctor bonus/aksiya ID si */
   salesDocId?: string;
+  /** SalesDoctor aniq mahsulot/shart bermaganligi sababli hali admin tasdig'ini kutmoqda (botda ko'rinmaydi) */
+  unverifiedTargets?: boolean;
+  /** SalesDoctor'da o'chirilgani sababli avtomatik to'xtatilgan vaqt */
+  deactivatedBySalesDocAt?: string;
   active: boolean;
   startDate?: string;
   endDate?: string;
@@ -566,15 +581,163 @@ export function formatQtyCondition(rule: QtyDiscountRule, scopeNoun?: string): s
   return `${threshold}${noun} va undan ko'p olsangiz`;
 }
 
-export function isQtyRuleActive(rule: QtyDiscountRule, today: string = new Date().toISOString().slice(0, 10)): boolean {
-  if (!rule.active) return false;
-  if (rule.startDate && today < rule.startDate) return false;
-  if (rule.endDate && today > rule.endDate) return false;
+/** O'zbekiston vaqti (Asia/Tashkent, doimiy UTC+05:00, yozgi vaqt yo'q) */
+export const TASHKENT_OFFSET_MS = 5 * 60 * 60 * 1000;
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+export function getTashkentNowIso(date: Date = new Date()): string {
+  return new Date(date.getTime() + TASHKENT_OFFSET_MS).toISOString().slice(0, 19);
+}
+
+export function getTashkentToday(date: Date = new Date()): string {
+  return new Date(date.getTime() + TASHKENT_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** Sana yoki sana+vaqtni Tashkent (UTC+5) formatiga keltiradi: YYYY-MM-DD yoki YYYY-MM-DDTHH:mm */
+export function normalizeScheduleDateTime(raw: unknown): string | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined;
+
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const ms = raw > 1_000_000_000_000 ? raw : raw > 1_000_000_000 && raw < 4_102_444_800 ? raw * 1000 : NaN;
+    if (Number.isFinite(ms)) return new Date(ms + TASHKENT_OFFSET_MS).toISOString().slice(0, 16);
+    return undefined;
+  }
+
+  const s = String(raw).trim();
+  if (!s) return undefined;
+
+  if (/^\d{10,13}$/.test(s)) {
+    return normalizeScheduleDateTime(Number(s));
+  }
+
+  // ISO with explicit timezone offset (Z or ±HH:MM) -> convert to Asia/Tashkent
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const ms = Date.parse(s.replace(' ', 'T'));
+    if (Number.isFinite(ms)) return new Date(ms + TASHKENT_OFFSET_MS).toISOString().slice(0, 16);
+    return undefined;
+  }
+
+  // YYYY-MM-DD[T| ]HH:mm(:ss)
+  const isoDt = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (isoDt) {
+    const [, y, m, d, hh, mm] = isoDt;
+    if (!isValidCalendarDate(Number(y), Number(m), Number(d))) return undefined;
+    if (hh === undefined || mm === undefined) return `${y}-${m}-${d}`;
+    const h = Number(hh);
+    const min = Number(mm);
+    if (h > 23 || min > 59) return undefined;
+    return `${y}-${m}-${d}T${hh}:${mm}`;
+  }
+
+  // DD.MM.YYYY[ HH:mm(:ss)] or DD/MM/YYYY
+  const dmy = s.match(/^(\d{2})[./](\d{2})[./](\d{4})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (dmy) {
+    const [, d, m, y, hh, mm] = dmy;
+    if (!isValidCalendarDate(Number(y), Number(m), Number(d))) return undefined;
+    if (hh === undefined || mm === undefined) return `${y}-${m}-${d}`;
+    const h = Number(hh);
+    const min = Number(mm);
+    if (h > 23 || min > 59) return undefined;
+    return `${y}-${m}-${d}T${hh}:${mm}`;
+  }
+
+  return undefined;
+}
+
+export function parseScheduleBoundMs(value: string | undefined, bound: 'start' | 'end'): number | null {
+  if (!value) return null;
+  const s = String(value).trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const ms = Date.parse(bound === 'start' ? `${s}T00:00:00+05:00` : `${s}T23:59:59.999+05:00`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const dt = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?$/);
+  if (dt) {
+    const [, datePart, hmPart, secPart] = dt;
+    const sec = secPart !== undefined ? secPart : bound === 'start' ? '00' : '59.999';
+    const ms = Date.parse(`${datePart}T${hmPart}:${sec}+05:00`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const fallback = Date.parse(s);
+  return Number.isFinite(fallback) ? fallback : null;
+}
+
+function parseNowRefMs(nowRef?: string | number | Date): number {
+  if (nowRef === undefined) return Date.now();
+  if (typeof nowRef === 'number') return Number.isFinite(nowRef) ? nowRef : Date.now();
+  if (nowRef instanceof Date) return Number.isFinite(nowRef.getTime()) ? nowRef.getTime() : Date.now();
+  const s = String(nowRef).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const ms = Date.parse(`${s}T12:00:00+05:00`);
+    return Number.isFinite(ms) ? ms : Date.now();
+  }
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?$/.test(s)) {
+    const ms = Date.parse(`${s.replace(' ', 'T')}+05:00`);
+    return Number.isFinite(ms) ? ms : Date.now();
+  }
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? ms : Date.now();
+}
+
+export type ScheduleStatus = 'active' | 'scheduled' | 'expired' | 'inactive';
+
+export function getScheduleStatus(
+  startDate?: string,
+  endDate?: string,
+  active = true,
+  nowRef?: string | number | Date
+): ScheduleStatus {
+  const nowMs = parseNowRefMs(nowRef);
+  const endMs = parseScheduleBoundMs(endDate, 'end');
+  if (endMs !== null && nowMs > endMs) return 'expired';
+  if (!active) return 'inactive';
+  const startMs = parseScheduleBoundMs(startDate, 'start');
+  if (startMs !== null && nowMs < startMs) return 'scheduled';
+  return 'active';
+}
+
+export function isDateRangeActive(startDate?: string, endDate?: string, nowRef?: string | number | Date): boolean {
+  return getScheduleStatus(startDate, endDate, true, nowRef) === 'active';
+}
+
+export function formatScheduleLabel(value?: string): string {
+  if (!value) return '';
+  const norm = normalizeScheduleDateTime(value) || value;
+  const m = norm.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}))?$/);
+  if (!m) return value;
+  return m[4] ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}` : `${m[3]}.${m[2]}.${m[1]}`;
+}
+
+export function formatShortExpiry(endDate?: string): string {
+  if (!endDate) return '';
+  const norm = normalizeScheduleDateTime(endDate) || endDate;
+  const m = norm.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}))?$/);
+  if (!m) return '';
+  return m[4] ? `${m[3]}.${m[2]} ${m[4]} gacha` : `${m[3]}.${m[2]} gacha`;
+}
+
+export function isQtyRuleActive(rule: QtyDiscountRule, nowRef?: string | number | Date): boolean {
+  if (getScheduleStatus(rule.startDate, rule.endDate, rule.active, nowRef) !== 'active') return false;
   const t = getQtyRuleType(rule);
   if (t === 'info') return Boolean(rule.title && rule.title.trim());
   if (!(rule.minQty > 0)) return false;
   if (t === 'fixed' || t === 'bonus') return (Number(rule.discountValue) || 0) > 0;
   return (Number(rule.percent) || 0) > 0;
+}
+
+/** Mijoz botida faqat aniq mahsulot/shartga ega va muddati o'tmagan qoidalar ko'rsatiladi va hisoblanadi. */
+export function isQtyRuleBuyerVisible(rule: QtyDiscountRule, nowRef?: string | number | Date): boolean {
+  if (!isQtyRuleActive(rule, nowRef)) return false;
+  if (getQtyRuleType(rule) === 'info') return false;
+  if (rule.unverifiedTargets) return false;
+  if (rule.scope !== 'all' && (!Array.isArray(rule.targetIds) || rule.targetIds.length === 0)) return false;
+  return true;
 }
 
 /** Savatda hali 0 bo'lganda shartni bajarsa taxminiy foydani hisoblaydi (so'mda). */
@@ -609,8 +772,12 @@ export function estimateRuleSavingsForThreshold(
 }
 
 /** Savat bo'yicha chegirmani hisoblaydi. Har bir qatorga eng katta mos foiz qo'llanadi (foizlar qo'shilib ketmaydi). */
-export function calcQtyDiscounts(rules: QtyDiscountRule[], lines: QtyDiscountLine[], today?: string): QtyDiscountResult {
-  const active = (rules || []).filter((r) => isQtyRuleActive(r, today) && getQtyRuleType(r) !== 'info');
+export function calcQtyDiscounts(
+  rules: QtyDiscountRule[],
+  lines: QtyDiscountLine[],
+  nowRef?: string | number | Date
+): QtyDiscountResult {
+  const active = (rules || []).filter((r) => isQtyRuleBuyerVisible(r, nowRef));
   const statsByRule = new Map<
     string,
     { qty: number; currentTotal: number; currentUnits: number; matchingProductIds: string[] }

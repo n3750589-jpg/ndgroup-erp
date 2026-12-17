@@ -209,10 +209,52 @@ export const SalesDoctorModule: React.FC = () => {
         </div>
       )}
 
-      {config?.lastDiscountSyncNote && (
-        <div className="p-3 rounded-2xl border bg-sky-50 border-sky-200 text-sky-900 flex items-center gap-2 font-medium text-[11px]">
-          <Gift className="w-4 h-4 text-sky-600 shrink-0" />
-          <span>{config.lastDiscountSyncNote}</span>
+      {(config?.lastDiscountSyncNote || config?.connected) && (
+        <div className="p-3 rounded-2xl border bg-sky-50 border-sky-200 text-sky-900 space-y-2 text-[11px]">
+          <div className="flex items-start gap-2 font-medium">
+            <Gift className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              {config?.lastDiscountSyncNote && <div>{config.lastDiscountSyncNote}</div>}
+              {config?.connected && (
+                <div className="text-[10.5px] text-sky-700">
+                  Avtomatik chegirma tekshiruvi: har {config.autoSyncIntervalMinutes ?? 15} daqiqada (server qayta
+                  ishga tushganda ham ulanib turishi uchun server sozlamalarida SalesDoctor login/parolini saqlash mumkin).
+                </div>
+              )}
+            </div>
+          </div>
+          {config?.discountProbeSummary && config.discountProbeSummary.length > 0 && (
+            <details className="bg-white/80 border border-sky-200/80 rounded-xl px-3 py-2 text-[10.5px]">
+              <summary className="font-bold text-sky-950 cursor-pointer select-none">
+                Tekshirilgan SalesDoctor API metodlari ({config.discountProbeSummary.filter((p) => p.status === 'ok').length}{' '}
+                ta ma&apos;lumot qaytardi / {config.discountProbeSummary.length} ta tekshirildi)
+              </summary>
+              <div className="mt-2 max-h-48 overflow-y-auto divide-y divide-slate-100 font-mono text-[10px]">
+                {config.discountProbeSummary.map((p) => (
+                  <div key={`${p.endpoint}:${p.method}`} className="py-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">
+                      /{p.endpoint} · {p.method}
+                    </span>
+                    <span
+                      className={
+                        p.status === 'ok'
+                          ? 'text-emerald-700 font-bold'
+                          : p.status === 'empty'
+                            ? 'text-amber-700'
+                            : 'text-slate-400'
+                      }
+                    >
+                      {p.status === 'ok'
+                        ? `${p.count} ta yozuv${p.sampleKeys?.length ? ` [${p.sampleKeys.join(', ')}]` : ''}`
+                        : p.status === 'empty'
+                          ? "bo'sh (0)"
+                          : p.error || 'mavjud emas'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
         </div>
       )}
 

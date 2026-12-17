@@ -8,6 +8,7 @@ import {
   X,
   Plus,
   Tag,
+  Clock,
 } from 'lucide-react';
 import {
   Category,
@@ -21,6 +22,8 @@ import {
   formatQtyCondition,
   formatQtyRuleHeadline,
   formatQtyThreshold,
+  formatScheduleLabel,
+  formatShortExpiry,
   formatUzs,
   getQtyRuleType,
   qtyRuleMatches,
@@ -39,10 +42,12 @@ export function getRuleBadgeText(rule: QtyDiscountRule, categories: Category[]):
   if (rule.scope === 'brand' && rule.targetIds.length === 1) {
     return rule.targetIds[0].trim().toUpperCase().slice(0, 14);
   }
+  if (rule.scope === 'product') {
+    const n = Array.isArray(rule.targetIds) ? rule.targetIds.length : 0;
+    return n > 0 ? `${n} MAHSULOT` : 'MAHSULOT';
+  }
   if (rule.scope === 'all' && getQtyRuleType(rule) !== 'info') return 'BARCHASI';
-  const cleaned = rule.title.replace(/[-−+]?\d+[\d\s.,]*%?/g, '').replace(/\(.*?\)/g, '').trim();
-  const word = cleaned.split(/\s+/).find((w) => w.length >= 3) || 'AKSIYA';
-  return word.toUpperCase().slice(0, 14);
+  return 'AKSIYA';
 }
 
 function formatAppliedHeadline(a: QtyDiscountApplied): string {
@@ -148,7 +153,14 @@ export const TopDiscountsSection: React.FC<TopDiscountsSectionProps> = ({
                   {isInfo ? rule.title : formatQtyCondition(rule)}
                 </p>
 
-                {isInfo && !applied && !pending && (
+                {!applied && !pending && rule.endDate && (
+                  <div className="flex items-center gap-1 text-[9.5px] font-bold text-white/75 truncate tabular-nums">
+                    <Clock className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">{formatShortExpiry(rule.endDate)}</span>
+                  </div>
+                )}
+
+                {isInfo && !applied && !pending && !rule.endDate && (
                   <div className="text-[9.5px] font-bold text-white/75 truncate">
                     Mahsulotlarni ko&apos;rish →
                   </div>
@@ -216,7 +228,10 @@ export const TopDiscountsSection: React.FC<TopDiscountsSectionProps> = ({
                 </p>
                 <div className="text-[10px] font-bold text-white/75 flex items-center gap-1 min-w-0">
                   <Tag className="w-3 h-3 shrink-0" />
-                  <span className="truncate">Promo-kod: {promo.code}</span>
+                  <span className="truncate">
+                    Promo-kod: {promo.code}
+                    {promo.endDate ? ` · ${formatShortExpiry(promo.endDate)}` : ''}
+                  </span>
                 </div>
               </div>
             </motion.button>
@@ -346,6 +361,13 @@ export const CategoryDiscountBanner: React.FC<CategoryDiscountBannerProps> = ({
                   <p className="text-[11px] font-extrabold text-emerald-700 tabular-nums">
                     Aksiyali olsangiz {isExact ? '' : '~'}
                     {formatUzs(potentialSavings)} so&apos;m foyda qilasiz
+                  </p>
+                )}
+
+                {rule.endDate && (
+                  <p className="text-[10px] font-bold text-neutral-500 flex items-center gap-1 tabular-nums">
+                    <Clock className="w-3 h-3 shrink-0" />
+                    <span>Amal qilish muddati: {formatScheduleLabel(rule.endDate)} gacha</span>
                   </p>
                 )}
               </div>
@@ -653,6 +675,24 @@ export const AllDiscountsSheet: React.FC<AllDiscountsSheetProps> = ({
                           : "Faol aksiya · aniq shartlari uchun savdo bo'limi bilan bog'laning."
                         : formatQtyCondition(rule)}
                     </p>
+
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] font-bold text-neutral-500 tabular-nums">
+                      <span>
+                        {rule.scope === 'product'
+                          ? `Faqat ${matching.length} ta aniq mahsulotga`
+                          : rule.scope === 'category'
+                            ? 'Tanlangan kategoriyaga'
+                            : rule.scope === 'brand'
+                              ? 'Tanlangan brendga'
+                              : 'Barcha mahsulotlarga'}
+                      </span>
+                      {rule.endDate && (
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          {formatScheduleLabel(rule.endDate)} gacha
+                        </span>
+                      )}
+                    </div>
 
                     {!isInfo && applied && (
                       <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-3 py-2 font-extrabold flex items-center gap-1.5 tabular-nums">

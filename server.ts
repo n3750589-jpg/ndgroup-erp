@@ -1781,8 +1781,20 @@ async function prefetchSalesDocPhotos(targetProducts: Product[] = products): Pro
 function normalizeSalesDocDate(val: any): string | undefined {
   if (!val) return undefined;
   const s = String(val).trim();
-  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  return m ? `${m[1]}-${m[2]}-${m[3]}` : undefined;
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i);
+  if (!m) return undefined;
+  const date = `${m[1]}-${m[2]}-${m[3]}`;
+  if (!m[4]) return date;
+  const time = `${m[4]}:${m[5]}:${m[6] || '00'}`;
+  const zone = m[7]
+    ? m[7] === 'Z'
+      ? 'Z'
+      : m[7].includes(':')
+        ? m[7]
+        : `${m[7].slice(0, 3)}:${m[7].slice(3)}`
+    : '+05:00';
+  return `${date}T${time}${zone}`;
+  
 }
 
 function normalizeUnitFromText(raw?: string): string {
@@ -1938,7 +1950,7 @@ function refineAutoSyncedDiscountScopes() {
     let next = r;
     if (r.scope === 'all' && (!Array.isArray(r.targetIds) || r.targetIds.length === 0)) {
       const inferred = inferSalesDocRuleScope(r.title, categories, brandNames, products);
-      if (inferred.scope !== 'all' && inferred.targetIds.length > 0) {
+      if (inferred.scope === 'product' && inferred.targetIds.length > 0) {
         const nextBadge =
           !r.badgeLabel || r.badgeLabel.toUpperCase() === 'BARCHASI'
             ? deriveDiscountBadge(r.title, inferred.scope, inferred.targetIds, categories, products, r.discountType)
@@ -1955,7 +1967,7 @@ function refineAutoSyncedDiscountScopes() {
       }
     }
     return next;
-  });
+  }).filter((r) => r.source !== 'salesdoc' || (r.scope === 'product' && Array.isArray(r.targetIds) && r.targetIds.length > 0));
   if (changed) {
     console.info('Refined auto-synced SalesDoctor discount scopes using product/category transliteration.');
   }
@@ -1985,13 +1997,17 @@ function mapSalesDocRecordToRule(
   const sdId = String(rec.SD_id ?? rec.id ?? rec.CS_id ?? '').trim();
   if (!sdId) return null;
   const isActive = rec.active !== 'N' && rec.active !== false && rec.active !== 0 && rec.status !== 'inactive';
+  const nestedTerms = rec.conditions ?? rec.condition ?? rec.rule ?? rec.parameters ?? rec.discountRule ?? null;
+  if (nestedTerms && typeof nestedTerms === 'object' && !Array.isArray(nestedTerms)) {
+    rec = { ...nestedTerms, ...rec };
+  }
   const rawName = String(rec.name ?? rec.title ?? rec.description ?? '').trim();
   if (!rawName) return null;
   const name = rawName.slice(0, 100);
   const fullSdId = `${prefix}:${sdId}`;
 
-  const startDate = normalizeSalesDocDate(rec.startDate ?? rec.dateFrom ?? rec.date_from ?? rec.start_date);
-  const endDate = normalizeSalesDocDate(rec.endDate ?? rec.dateTo ?? rec.date_to ?? rec.end_date);
+  const startDate = normalizeSalesDocDate(rec.startDate ?? rec.dateFrom ?? rec.date_from ?? rec.start_date ?? rec.validFrom ?? rec.valid_from ?? rec.dateStart ?? rec.date_start ?? rec.from);
+  const endDate = normalizeSalesDocDate(rec.endDate ?? rec.dateTo ?? rec.date_to ?? rec.end_date ?? rec.validTo ?? rec.valid_to ?? rec.dateEnd ?? rec.date_end ?? rec.to);
 
   // Extract structured targets if present on SalesDoctor tenant payload
   const readIds = (arr: any, mapFn: (x: any) => string) =>
@@ -2000,8 +2016,8 @@ function mapSalesDocRecordToRule(
     const id = typeof x === 'object' ? String(x.SD_id ?? x.id ?? '').trim() : String(x).trim();
     return id ? (id.startsWith('sd_cat_') ? id : `sd_cat_${id}`) : '';
   });
-  const prodIds = readIds(rec.products ?? rec.product ?? rec.bonusProducts, (x) => {
-    const id = typeof x === 'object' ? String(x.SD_id ?? x.id ?? '').trim() : String(x).trim();
+  const prodIds = readIds(rec.products ?? rec.product ?? rec.bonusProducts ?? rec.product_ids ?? rec.productIds ?? rec.items ?? rec.goods ?? rec.targets ?? rec.conditions?.products ?? rec.conditions?.items ?? rec.condition?.products ?? rec.rule?.products, (x) => {
+    const id = typeof x === 'object' ? String(x.SD_id ?? x.product_id ?? x.productId ?? x.goods_id ?? x.goodsId ?? x.id ?? '').trim() : String(x).trim();
     return id ? (id.startsWith('sd_prod_') ? id : `sd_prod_${id}`) : '';
   });
   const brIds = readIds(rec.brands ?? rec.brand, (x) =>
@@ -2025,11 +2041,12 @@ function mapSalesDocRecordToRule(
     targetIds = inferred.targetIds;
   }
 
+  if (scope !== 'product' || targetIds.length === 0) return null;
   const structPercent = Number(rec.percent ?? rec.discountPercent ?? rec.discount_percent ?? rec.discount ?? 0);
   const structFixed = Number(rec.fixedAmount ?? rec.discountSum ?? rec.discount_sum ?? rec.discountAmount ?? 0);
-  const structBonus = Number(rec.bonusQty ?? rec.bonus_qty ?? rec.giftQty ?? rec.gift_qty ?? rec.freeQty ?? 0);
-  const structMinSum = Number(rec.minSum ?? rec.minSumma ?? rec.min_sum ?? rec.minAmount ?? rec.min_amount ?? 0);
-  const structMinQty = Number(rec.minQty ?? rec.minQuantity ?? rec.min_qty ?? rec.minCount ?? rec.quantity ?? 0);
+  const structBonus = Number(rec.bonusQty ?? rec.bonus_qty ?? rec.bonusQuantity ?? rec.bonus_quantity ?? rec.giftQty ?? rec.gift_qty ?? rec.giftQuantity ?? rec.gift_quantity ?? rec.freeQty ?? rec.free_qty ?? rec.freeQuantity ?? rec.free_quantity ?? rec.rewardQty ?? 0);
+  const structMinSum = Number(rec.minSum ?? rec.minSumma ?? rec.min_sum ?? rec.minAmount ?? rec.min_amount ?? rec.minOrderAmount ?? rec.min_order_amount ?? rec.orderMinSum ?? rec.conditionSum ?? rec.condition_sum ?? rec.fromAmount ?? 0);
+  const structMinQty = Number(rec.minQty ?? rec.minQuantity ?? rec.min_qty ?? rec.minCount ?? rec.quantity ?? rec.qty ?? rec.buyQty ?? rec.buyQuantity ?? rec.buy_quantity ?? rec.conditionQty ?? rec.condition_quantity ?? 0);
   const structUnit = normalizeUnitFromText(
     typeof rec.unit === 'object' ? rec.unit?.short || rec.unit?.name : rec.unit ?? rec.unitLabel
   );
@@ -2276,7 +2293,7 @@ async function syncSalesDocDiscounts(ctx?: {
   ];
   for (const probe of extraMethods) {
     try {
-      const json = await salesDocCall(probe.method);
+      const json = await salesDocPaginatedFetch(probe.method, probe.keys?.[0] || 'data');
       const rows = extractSalesDocArray(json, probe.keys);
       for (const rec of rows) {
         const mapped = mapSalesDocRecordToRule(rec, probe.prefix, cats, brandNames, prods);
