@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Tag, Plus, Calendar, Percent, CheckCircle2, AlertCircle, RefreshCw, Gift } from 'lucide-react';
 import {
   Promotion,
@@ -24,18 +24,26 @@ import {
   syncSalesDocDiscounts,
 } from '../../services/api';
 
+const getDefaultPromoDates = () => {
+  const start = new Date();
+  const end = new Date(start.getTime() + 30 * 24 * 60 * 60 * 1000);
+  return {
+    startDate: start.toISOString().slice(0, 10),
+    endDate: end.toISOString().slice(0, 10),
+  };
+};
+
 export const PromotionsModule: React.FC = () => {
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [showModal, setShowModal] = useState(false);
-  const [newPromo, setNewPromo] = useState({
+  const [newPromo, setNewPromo] = useState(() => ({
     title: '',
     code: '',
     discountType: 'percent' as 'percent' | 'fixed',
     discountValue: 10,
     minOrderAmount: 2000000,
-    startDate: '2026-08-01',
-    endDate: '2026-08-31',
-  });
+    ...getDefaultPromoDates(),
+  }));
 
   useEffect(() => {
     fetchPromotions().then((p) => setPromotions(p));
@@ -53,8 +61,7 @@ export const PromotionsModule: React.FC = () => {
       discountType: 'percent',
       discountValue: 10,
       minOrderAmount: 2000000,
-      startDate: '2026-08-01',
-      endDate: '2026-08-31',
+      ...getDefaultPromoDates(),
     });
   };
 
@@ -73,11 +80,14 @@ export const PromotionsModule: React.FC = () => {
         </div>
 
         <button
-          onClick={() => setShowModal(true)}
-          className="bg-rose-600 hover:bg-rose-700 text-white font-bold px-4 py-2.5 rounded-xl text-xs flex items-center gap-2 shadow-md shadow-rose-600/20 transition-all"
+          onClick={() => {
+            setNewPromo((prev) => ({ ...prev, ...getDefaultPromoDates() }));
+            setShowModal(true);
+          }}
+          className="bg-rose-600 hover:bg-rose-700 text-white font-bold px-4 py-2.5 rounded-xl text-xs flex items-center gap-2 shadow-md shadow-rose-600/20 transition-all cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          <span>Yangi Aksiya / Skidka Yaratish</span>
+          <span>Yangi promo-kod</span>
         </button>
       </div>
 
@@ -85,15 +95,20 @@ export const PromotionsModule: React.FC = () => {
 
       {/* Active Promos Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {promotions.map((p) => (
-          <div key={p.id} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3 relative hover:border-rose-300 transition-colors">
+        {promotions.map((p) => {
+          const todayIso = new Date().toISOString().slice(0, 10);
+          const isExpired = Boolean(p.endDate && todayIso > p.endDate);
+          const isScheduled = Boolean(p.startDate && todayIso < p.startDate);
+          const isLive = p.active && !isExpired && !isScheduled;
+          return (
+          <div key={p.id} className={`bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3 relative hover:border-rose-300 transition-colors ${isLive ? '' : 'opacity-70'}`}>
             <div className="flex items-center justify-between">
               <span className="font-mono text-xs font-black bg-rose-100 text-rose-800 px-2.5 py-1 rounded-xl border border-rose-200">
                 🏷️ {p.code}
               </span>
-              <span className="bg-emerald-100 text-emerald-800 text-[10px] font-extrabold px-2 py-0.5 rounded-full flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" />
-                Aktiv
+              <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full flex items-center gap-1 ${isLive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
+                {isLive ? <CheckCircle2 className="w-3 h-3" /> : <AlertCircle className="w-3 h-3" />}
+                {isLive ? 'Aktiv' : isExpired ? 'Muddati tugagan' : isScheduled ? 'Rejalashtirilgan' : "O'chiq"}
               </span>
             </div>
 
@@ -117,7 +132,8 @@ export const PromotionsModule: React.FC = () => {
               <span>{p.startDate} — {p.endDate}</span>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Add Promo Modal */}
@@ -126,7 +142,7 @@ export const PromotionsModule: React.FC = () => {
           <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-lg p-6 space-y-4">
             <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
               <Tag className="w-5 h-5 text-rose-600" />
-              <span>Yangi Aksiya yoki Skidka Yaratish</span>
+              <span>Yangi promo-kod yaratish</span>
             </h3>
 
             <form onSubmit={handleSavePromo} className="space-y-3 text-xs">
@@ -225,7 +241,7 @@ export const PromotionsModule: React.FC = () => {
                   type="submit"
                   className="px-5 py-2 rounded-xl bg-rose-600 text-white font-bold hover:bg-rose-700 shadow-md shadow-rose-600/20"
                 >
-                  Aksiyani Saqlash
+                  Promo-kodni saqlash
                 </button>
               </div>
             </form>
@@ -248,6 +264,12 @@ const QtyDiscountsPanel: React.FC = () => {
   const [syncingSd, setSyncingSd] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
+  const formRef = useRef<HTMLDivElement>(null);
+  const scrollToForm = () => {
+    setTimeout(() => {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 30);
+  };
   const empty = {
     title: '',
     badgeLabel: '',
@@ -383,6 +405,7 @@ const QtyDiscountsPanel: React.FC = () => {
 
   const startEdit = (r: QtyDiscountRule) => {
     const dt = getQtyRuleType(r);
+    const isSdBonus = dt === 'info' && Boolean(r.salesDocId?.startsWith('bonus:'));
     setEditId(r.id);
     setForm({
       title: r.title,
@@ -390,11 +413,12 @@ const QtyDiscountsPanel: React.FC = () => {
       scope: r.scope,
       targetIds: r.targetIds || [],
       basis: r.basis === 'amount' ? 'amount' : 'qty',
-      discountType: dt === 'info' ? 'percent' : dt,
+      discountType: dt === 'info' ? (isSdBonus ? 'bonus' : 'percent') : dt,
       minQty: r.minQty > 0 ? r.minQty : 10,
       unitLabel: r.unitLabel || 'dona',
       percent: r.percent > 0 ? r.percent : 3,
-      discountValue: r.discountValue && r.discountValue > 0 ? r.discountValue : dt === 'fixed' ? 50000 : 1,
+      discountValue:
+        r.discountValue && r.discountValue > 0 ? r.discountValue : dt === 'fixed' ? 50000 : 1,
       bonusProductId: r.bonusProductId || '',
       description: r.description || '',
       salesDocId: r.salesDocId || '',
@@ -402,6 +426,7 @@ const QtyDiscountsPanel: React.FC = () => {
       endDate: r.endDate || '',
       active: r.active,
     });
+    scrollToForm();
   };
 
   const unlinkedSdBonuses = (sdConfig?.bonuses || []).filter((b) => b.active && !b.linkedRuleId);
@@ -433,10 +458,17 @@ const QtyDiscountsPanel: React.FC = () => {
       </div>
 
       {sdConfig?.lastDiscountSyncNote && (
-        <div className="bg-sky-50 border border-sky-200 text-sky-900 rounded-xl px-3 py-2 text-[11px] font-semibold">
+        <div className="bg-sky-50 border border-sky-200 text-sky-900 rounded-xl px-3 py-2 text-[11px] font-semibold leading-snug">
           {sdConfig.lastDiscountSyncNote}
         </div>
       )}
+
+      <div className="bg-slate-50 border border-slate-200 text-slate-700 rounded-xl px-3 py-2.5 text-[11px] leading-snug flex items-start gap-2">
+        <AlertCircle className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+        <div>
+          <strong className="text-slate-900">Eslatma:</strong> Standart SalesDoctor API v2 faqat bonus nomlarini (<code className="font-mono text-[10px]">getBonus</code>) yuboradi — foizli <strong className="text-slate-900">skitka</strong> va bonus sonlarini bermaydi. Foiz/summa chegirmalarini quyidan bir marta kiriting (doimiy saqlanadi), kelgan bonuslarda esa <strong className="text-slate-900">«Shartini sozlash»</strong> tugmasini bosing yoki SalesDoctor&apos;da bonus nomiga <span className="font-mono">10+1</span> / <span className="font-mono">20 kg -3%</span> deb yozing.
+        </div>
+      </div>
 
       {unlinkedSdBonuses.length > 0 && (
         <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-2">
@@ -458,7 +490,17 @@ const QtyDiscountsPanel: React.FC = () => {
                       startEdit(existingAuto);
                     } else {
                       setEditId(null);
-                      setForm({ ...empty, title: b.name.slice(0, 80), salesDocId: b.sdId });
+                      setForm({
+                        ...empty,
+                        title: b.name.slice(0, 80),
+                        salesDocId: b.sdId,
+                        discountType: 'bonus',
+                        minQty: 10,
+                        discountValue: 1,
+                        unitLabel: 'dona',
+                        scope: 'product',
+                      });
+                      scrollToForm();
                     }
                   }}
                   className="text-[11px] font-extrabold text-rose-600 hover:underline cursor-pointer"
@@ -471,7 +513,12 @@ const QtyDiscountsPanel: React.FC = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3">
+      <div
+        ref={formRef}
+        className={`grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50 border rounded-xl p-3 transition-shadow ${
+          editId ? 'border-rose-300 ring-2 ring-rose-500/25' : 'border-slate-200'
+        }`}
+      >
         <div className="space-y-2">
           <div className="grid grid-cols-3 gap-2">
             <label className="col-span-2 block text-[11px] font-bold text-slate-600">
@@ -753,7 +800,7 @@ const QtyDiscountsPanel: React.FC = () => {
                   </div>
                   <div className="text-[11px] text-slate-500 truncate mt-0.5">
                     {isInfo
-                      ? "Faqat e'lon (shartini belgilash uchun Tahrirlash tugmasini bosing)"
+                      ? "Faqat e'lon — hisoblanishi uchun «Shartini sozlash» tugmasini bosing"
                       : `${formatQtyThreshold(r)} dan`}
                     {' · '}
                     {r.scope === 'all'

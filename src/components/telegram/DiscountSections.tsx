@@ -39,7 +39,7 @@ export function getRuleBadgeText(rule: QtyDiscountRule, categories: Category[]):
   if (rule.scope === 'brand' && rule.targetIds.length === 1) {
     return rule.targetIds[0].trim().toUpperCase().slice(0, 14);
   }
-  if (rule.scope === 'all') return 'BARCHASI';
+  if (rule.scope === 'all' && getQtyRuleType(rule) !== 'info') return 'BARCHASI';
   const cleaned = rule.title.replace(/[-−+]?\d+[\d\s.,]*%?/g, '').replace(/\(.*?\)/g, '').trim();
   const word = cleaned.split(/\s+/).find((w) => w.length >= 3) || 'AKSIYA';
   return word.toUpperCase().slice(0, 14);
@@ -122,32 +122,40 @@ export const TopDiscountsSection: React.FC<TopDiscountsSectionProps> = ({
               type="button"
               whileTap={{ scale: 0.97 }}
               onClick={() => onSelectRule(rule.id)}
-              className={`relative min-w-[162px] w-[47.5%] max-w-[230px] shrink-0 rounded-2xl p-3.5 text-left flex flex-col justify-between transition-shadow cursor-pointer overflow-hidden ${
+              className={`relative min-w-[148px] w-[46.5%] sm:min-w-[168px] max-w-[230px] shrink-0 rounded-2xl p-3 sm:p-3.5 text-left flex flex-col justify-between transition-shadow cursor-pointer overflow-hidden ${
                 isCrimson
                   ? 'bg-gradient-to-br from-[#A20922] via-[#B80D29] to-[#C8102E] text-white shadow-sm shadow-[#A20922]/25'
                   : 'bg-gradient-to-br from-[#2B2B2F] via-[#222226] to-[#17171A] text-white shadow-sm shadow-neutral-900/20'
               } ${isSelected ? 'ring-2 ring-offset-2 ring-[#C8102E]' : ''}`}
             >
-              <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start justify-between gap-1.5 min-w-0">
                 <span
                   className={`${
-                    isLongHeadline ? 'text-[19px]' : 'text-[26px]'
-                  } font-black leading-none tracking-tight tabular-nums`}
+                    isLongHeadline
+                      ? 'text-[16px] min-[375px]:text-[19px]'
+                      : 'text-[22px] min-[375px]:text-[26px]'
+                  } font-black leading-none tracking-tight tabular-nums min-w-0 truncate`}
                 >
                   {headline}
                 </span>
-                <span className="bg-white/15 backdrop-blur-[2px] text-white text-[9px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full max-w-[90px] truncate shrink-0">
+                <span className="bg-white/15 backdrop-blur-[2px] text-white text-[8.5px] min-[375px]:text-[9px] font-extrabold uppercase tracking-wider px-1.5 min-[375px]:px-2 py-0.5 rounded-full max-w-[74px] min-[375px]:max-w-[90px] truncate shrink-0">
                   {badge}
                 </span>
               </div>
 
-              <div className="mt-2.5 space-y-1.5">
-                <p className="text-[11.5px] font-bold leading-snug text-white/95 line-clamp-2">
+              <div className="mt-2.5 space-y-1 min-w-0">
+                <p className="text-[11px] min-[375px]:text-[11.5px] font-bold leading-snug text-white/95 line-clamp-2 break-words">
                   {isInfo ? rule.title : formatQtyCondition(rule)}
                 </p>
 
+                {isInfo && !applied && !pending && (
+                  <div className="text-[9.5px] font-bold text-white/75 truncate">
+                    Mahsulotlarni ko&apos;rish →
+                  </div>
+                )}
+
                 {applied && (
-                  <div className="flex items-center gap-1 text-[10px] font-extrabold text-emerald-200 tabular-nums">
+                  <div className="flex items-center gap-1 text-[10px] font-extrabold text-emerald-200 tabular-nums min-w-0">
                     <CheckCircle2 className="w-3 h-3 shrink-0" />
                     <span className="truncate">
                       {applied.discountType === 'bonus'
@@ -186,29 +194,29 @@ export const TopDiscountsSection: React.FC<TopDiscountsSectionProps> = ({
               type="button"
               whileTap={{ scale: 0.97 }}
               onClick={() => onApplyPromoCode(promo.code)}
-              className={`relative min-w-[162px] w-[47.5%] max-w-[230px] shrink-0 rounded-2xl p-3.5 text-left flex flex-col justify-between cursor-pointer overflow-hidden ${
+              className={`relative min-w-[148px] w-[46.5%] sm:min-w-[168px] max-w-[230px] shrink-0 rounded-2xl p-3 sm:p-3.5 text-left flex flex-col justify-between cursor-pointer overflow-hidden ${
                 isCrimson
                   ? 'bg-gradient-to-br from-[#A20922] via-[#B80D29] to-[#C8102E] text-white shadow-sm'
                   : 'bg-gradient-to-br from-[#2B2B2F] via-[#222226] to-[#17171A] text-white shadow-sm'
               }`}
             >
-              <div className="flex items-start justify-between gap-2">
-                <span className={`${headline.length >= 7 ? 'text-[19px]' : 'text-[26px]'} font-black leading-none tracking-tight tabular-nums`}>
+              <div className="flex items-start justify-between gap-1.5 min-w-0">
+                <span className={`${headline.length >= 7 ? 'text-[16px] min-[375px]:text-[19px]' : 'text-[22px] min-[375px]:text-[26px]'} font-black leading-none tracking-tight tabular-nums min-w-0 truncate`}>
                   {headline}
                 </span>
-                <span className="bg-white/15 text-white text-[9px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full max-w-[90px] truncate shrink-0">
+                <span className="bg-white/15 text-white text-[8.5px] min-[375px]:text-[9px] font-extrabold uppercase tracking-wider px-1.5 min-[375px]:px-2 py-0.5 rounded-full max-w-[74px] min-[375px]:max-w-[90px] truncate shrink-0">
                   {promo.code}
                 </span>
               </div>
-              <div className="mt-2.5 space-y-0.5">
-                <p className="text-[11.5px] font-bold leading-snug text-white/95 line-clamp-2">
+              <div className="mt-2.5 space-y-0.5 min-w-0">
+                <p className="text-[11px] min-[375px]:text-[11.5px] font-bold leading-snug text-white/95 line-clamp-2 break-words">
                   {promo.minOrderAmount > 0
                     ? `${formatUzs(promo.minOrderAmount)} so'm va undan ko'p buyurtmaga`
                     : promo.title}
                 </p>
-                <div className="text-[10px] font-bold text-white/75 flex items-center gap-1">
+                <div className="text-[10px] font-bold text-white/75 flex items-center gap-1 min-w-0">
                   <Tag className="w-3 h-3 shrink-0" />
-                  <span>Promo-kod: {promo.code}</span>
+                  <span className="truncate">Promo-kod: {promo.code}</span>
                 </div>
               </div>
             </motion.button>
@@ -246,14 +254,16 @@ export const CategoryDiscountBanner: React.FC<CategoryDiscountBannerProps> = ({
           return (
             <div
               key={rule.id}
-              className="bg-[#FFF5F6] border border-dashed border-[#C8102E]/65 rounded-2xl px-3.5 py-3 flex items-start gap-2.5"
+              className="bg-[#FFF5F6] border border-dashed border-[#C8102E]/65 rounded-2xl px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-start gap-2.5"
             >
               <Gift className="w-4 h-4 text-[#C8102E] shrink-0 mt-0.5" />
-              <div className="min-w-0">
+              <div className="min-w-0 break-words">
                 <div className="text-xs font-extrabold text-[#9E0B22]">{rule.title}</div>
-                {rule.description && rule.description !== rule.title && (
-                  <p className="text-[11px] font-semibold text-neutral-700 mt-0.5 leading-snug">{rule.description}</p>
-                )}
+                <p className="text-[11px] font-semibold text-neutral-700 mt-0.5 leading-snug">
+                  {rule.description && rule.description.trim() !== rule.title.trim()
+                    ? rule.description
+                    : "Faol aksiya · aniq shartlari uchun savdo bo'limi bilan bog'laning."}
+                </p>
               </div>
             </div>
           );
@@ -302,11 +312,11 @@ export const CategoryDiscountBanner: React.FC<CategoryDiscountBannerProps> = ({
         return (
           <div
             key={rule.id}
-            className="bg-[#FFF5F6] border border-dashed border-[#C8102E]/70 rounded-2xl px-3.5 py-3 space-y-2"
+            className="bg-[#FFF5F6] border border-dashed border-[#C8102E]/70 rounded-2xl px-3 sm:px-3.5 py-2.5 sm:py-3 space-y-2"
           >
             <div className="flex items-start gap-2">
               <Gift className="w-4 h-4 text-[#C8102E] shrink-0 mt-0.5" />
-              <div className="min-w-0 text-xs leading-snug space-y-0.5">
+              <div className="min-w-0 break-words text-xs leading-snug space-y-0.5">
                 <p className="font-bold text-neutral-900">
                   <span className="font-black text-[#9E0B22] tabular-nums">{headline} chegirma</span>
                   {' — '}
@@ -364,10 +374,10 @@ export const CartAppliedDiscountBanner: React.FC<CartAppliedDiscountBannerProps>
     applied.qty
   );
   return (
-    <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2.5">
-      <div className="flex items-start gap-2 min-w-0">
+    <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 sm:px-3 py-2 flex flex-wrap min-[360px]:flex-nowrap items-center justify-between gap-2">
+      <div className="flex items-start gap-2 min-w-0 flex-1">
         <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-        <div className="text-[11.5px] leading-snug text-emerald-950 min-w-0">
+        <div className="text-[11.5px] leading-snug text-emerald-950 min-w-0 break-words">
           <span className="font-extrabold">
             {applied.title} {formatAppliedHeadline(applied)} qo&apos;llandi
           </span>
@@ -412,11 +422,11 @@ export const CartPendingDiscountBanner: React.FC<CartPendingDiscountBannerProps>
   const isExact = pending.discountType === 'fixed' || (pending.discountType === 'percent' && pending.basis === 'amount');
 
   return (
-    <div className="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5 space-y-2">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-start gap-2 min-w-0">
+    <div className="bg-amber-50 border border-amber-200 rounded-xl px-2.5 sm:px-3 py-2.5 space-y-2">
+      <div className="flex flex-wrap min-[360px]:flex-nowrap items-start justify-between gap-2">
+        <div className="flex items-start gap-2 min-w-0 flex-1">
           <Hourglass className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          <div className="min-w-0 space-y-0.5">
+          <div className="min-w-0 space-y-0.5 break-words">
             <div className="text-[11.5px] font-extrabold text-amber-950 leading-snug tabular-nums">
               {pending.title} {formatPendingHeadline(pending)} uchun yana{' '}
               <span className="text-[#B45309] underline decoration-amber-400 underline-offset-2">{missingPhrase} kam</span>
@@ -600,7 +610,7 @@ export const AllDiscountsSheet: React.FC<AllDiscountsSheetProps> = ({
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          <div className="flex-1 overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-3">
             {rules.map((rule, idx) => {
               const applied = qtyDisc.applied.find((a) => a.ruleId === rule.id);
               const pending = qtyDisc.pending.find((p) => p.ruleId === rule.id);
@@ -624,20 +634,24 @@ export const AllDiscountsSheet: React.FC<AllDiscountsSheetProps> = ({
                       isCrimson ? 'bg-[#B00D26]' : 'bg-[#222226]'
                     }`}
                   >
-                    <div>
-                      <div className="text-xl font-black leading-none tabular-nums">
+                    <div className="min-w-0">
+                      <div className="text-lg sm:text-xl font-black leading-none tabular-nums">
                         {formatQtyRuleHeadline(rule)}
                       </div>
-                      <div className="text-xs font-bold text-white/95 mt-1">{rule.title}</div>
+                      <div className="text-xs font-bold text-white/95 mt-1 break-words">{rule.title}</div>
                     </div>
-                    <span className="bg-white/15 text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full shrink-0">
+                    <span className="bg-white/15 text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full shrink-0 max-w-[100px] truncate">
                       {badge}
                     </span>
                   </div>
 
                   <div className="p-3.5 space-y-2 text-xs">
-                    <p className="text-neutral-700 font-semibold leading-snug">
-                      {isInfo ? rule.description || rule.title : formatQtyCondition(rule)}
+                    <p className="text-neutral-700 font-semibold leading-snug break-words">
+                      {isInfo
+                        ? rule.description && rule.description.trim() !== rule.title.trim()
+                          ? rule.description
+                          : "Faol aksiya · aniq shartlari uchun savdo bo'limi bilan bog'laning."
+                        : formatQtyCondition(rule)}
                     </p>
 
                     {!isInfo && applied && (
@@ -692,16 +706,16 @@ export const AllDiscountsSheet: React.FC<AllDiscountsSheetProps> = ({
 
             {promotions.map((promo) => (
               <div key={promo.id} className="rounded-2xl border border-neutral-200 p-3.5 space-y-2 bg-neutral-50">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="bg-[#C8102E] text-white text-xs font-black px-2.5 py-1 rounded-lg tabular-nums">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="bg-[#C8102E] text-white text-xs font-black px-2.5 py-1 rounded-lg tabular-nums shrink-0">
                       {promo.discountType === 'percent'
                         ? `−${promo.discountValue}%`
                         : `−${formatUzs(promo.discountValue)} so'm`}
                     </span>
-                    <span className="text-xs font-extrabold text-neutral-900">{promo.title}</span>
+                    <span className="text-xs font-extrabold text-neutral-900 break-words">{promo.title}</span>
                   </div>
-                  <span className="font-mono text-[11px] font-black text-neutral-700 bg-white border border-neutral-300 px-2 py-0.5 rounded-lg">
+                  <span className="font-mono text-[11px] font-black text-neutral-700 bg-white border border-neutral-300 px-2 py-0.5 rounded-lg shrink-0">
                     {promo.code}
                   </span>
                 </div>

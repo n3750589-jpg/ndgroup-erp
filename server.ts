@@ -508,6 +508,7 @@ function applySavedSnapshot(parsed: Record<string, any>) {
   if (Array.isArray(parsed.promotions)) promotions = parsed.promotions;
   if (Array.isArray(parsed.partnerBrands)) partnerBrands = parsed.partnerBrands;
   if (Array.isArray(parsed.qtyDiscountRules)) qtyDiscountRules = parsed.qtyDiscountRules;
+  refineAutoSyncedDiscountScopes();
   if (parsed.aiConfig && typeof parsed.aiConfig === 'object' && typeof parsed.aiConfig.apiKey === 'string') {
     aiConfig = {
       apiKey: parsed.aiConfig.apiKey,
@@ -1795,7 +1796,117 @@ function normalizeUnitFromText(raw?: string): string {
   return 'dona';
 }
 
-function deriveDiscountBadge(title: string, scope: QtyDiscountRule['scope'], targetIds: string[], cats: Category[]): string {
+const CYR_TO_LAT: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j', з: 'z',
+  и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r',
+  с: 's', т: 't', у: 'u', ф: 'f', х: 'x', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sh',
+  ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+  ў: 'o', қ: 'q', ғ: 'g', ҳ: 'h',
+};
+
+function translitRuUz(input: string): string {
+  return String(input || '')
+    .toLowerCase()
+    .replace(/[ʻ’'`]/g, '')
+    .replace(/[а-яёўқғҳ]/g, (ch) => CYR_TO_LAT[ch] ?? ch);
+}
+
+const PROMO_STOP_WORDS = new Set([
+  'aksiya', 'aktsiya', 'bonus', 'skidka', 'skitka', 'chegirma', 'sovga',
+  'dan', 'va', 'uchun', 'bilan', 'sht', 'dona', 'ot', 'do', 'na', 'po',
+]);
+
+function normalizeWeightUnits(text: string): string {
+  return text
+    .replace(/(\d+(?:[.,]\d+)?)\s*(?:gr|gramm|gram|g)(?![a-z0-9])/g, (_, n) => `${n.replace(',', '.')}g`)
+    .replace(/(\d+(?:[.,]\d+)?)\s*(?:kg|kilogramm?)(?![a-z0-9])/g, (_, n) => `${n.replace(',', '.')}kg`)
+    .replace(/(\d+(?:[.,]\d+)?)\s*(?:ml|millilitr)(?![a-z0-9])/g, (_, n) => `${n.replace(',', '.')}ml`)
+    .replace(/(\d+(?:[.,]\d+)?)\s*(?:litr|ltr|l)(?![a-z0-9])/g, (_, n) => `${n.replace(',', '.')}l`);
+}
+
+function tokenizePromoText(input: string, stripPromoExpr = false): string[] {
+  let s = translitRuUz(input);
+  if (stripPromoExpr) {
+    s = s
+      .replace(/\b\d{1,3}\s*\+\s*\d{1,2}\b/g, ' ')
+      .replace(/[-−]?\s*\d{1,2}(?:[.,]\d{1,2})?\s*%/g, ' ')
+      .replace(/\(.*?\)/g, ' ');
+  }
+  s = normalizeWeightUnits(s);
+  const raw = s.match(/[a-z0-9]+(?:\.[0-9]+)?/g) || [];
+  return Array.from(
+    new Set(
+      raw.filter((t) => t.length >= 2 && !PROMO_STOP_WORDS.has(t))
+    )
+  );
+}
+
+function inferSalesDocRuleScope(
+  name: string,
+  cats: Category[],
+  brandNames: string[],
+  prods: Product[]
+): { scope: QtyDiscountRule['scope']; targetIds: string[] } {
+  const tokens = tokenizePromoText(name, true);
+  const hasAnchorWord = tokens.some((t) => /[a-z]/.test(t) && t.length >= 4);
+
+  // 1. Product-level match when the bonus title contains specific word/weight tokens (e.g. "мачос 90гр")
+  if (hasAnchorWord && tokens.length >= 1 && prods.length > 0) {
+    const matchedProds = prods.filter((p) => {
+      if (p.isHidden) return false;
+      const pTokens = new Set(tokenizePromoText(`${p.nameUz || ''} ${p.nameRu || ''} ${p.brand || ''}`));
+      return tokens.every((tok) => {
+        if (pTokens.has(tok)) return true;
+        // Allow prefix match for long Latin/Cyrillic stems (e.g. semichka/semichki)
+        if (/^[a-z]{5,}$/.test(tok)) {
+          for (const pt of pTokens) {
+            if (pt.startsWith(tok.slice(0, 5)) && Math.abs(pt.length - tok.length) <= 3) return true;
+          }
+        }
+        return false;
+      });
+    });
+    if (matchedProds.length >= 1 && matchedProds.length <= 40) {
+      return { scope: 'product', targetIds: matchedProds.map((p) => p.id) };
+    }
+  }
+
+  // 2. Category or brand match using transliterated Cyrillic<->Latin comparison
+  const normName = translitRuUz(name);
+  const matchedCat = cats
+    .filter((c) => !c.isHidden && c.nameUz.trim().length >= 4)
+    .find((c) => {
+      const cleanCat = translitRuUz(c.nameUz.replace(/\(.*?\)/g, '').trim());
+      if (cleanCat.length < 4) return false;
+      if (normName.includes(cleanCat)) return true;
+      const catWords = tokenizePromoText(cleanCat).filter((w) => /^[a-z]{4,}$/.test(w));
+      return catWords.length > 0 && catWords.every((cw) => tokens.some((t) => t === cw || (cw.length >= 5 && t.startsWith(cw.slice(0, 5)))));
+    });
+  if (matchedCat) {
+    return { scope: 'category', targetIds: [matchedCat.id] };
+  }
+
+  const matchedBrand = brandNames
+    .filter((b) => b.trim().length >= 4)
+    .find((b) => {
+      const cleanBrand = translitRuUz(b.trim());
+      return cleanBrand.length >= 4 && normName.includes(cleanBrand);
+    });
+  if (matchedBrand) {
+    return { scope: 'brand', targetIds: [matchedBrand.trim()] };
+  }
+
+  return { scope: 'all', targetIds: [] };
+}
+
+function deriveDiscountBadge(
+  title: string,
+  scope: QtyDiscountRule['scope'],
+  targetIds: string[],
+  cats: Category[],
+  prods: Product[] = [],
+  discountType?: QtyDiscountType
+): string {
   if (scope === 'category' && targetIds.length === 1) {
     const c = cats.find((x) => x.id === targetIds[0]);
     if (c?.nameUz) return c.nameUz.replace(/\(.*?\)/g, '').trim().toUpperCase().slice(0, 14);
@@ -1803,10 +1914,51 @@ function deriveDiscountBadge(title: string, scope: QtyDiscountRule['scope'], tar
   if (scope === 'brand' && targetIds.length === 1) {
     return targetIds[0].trim().toUpperCase().slice(0, 14);
   }
-  if (scope === 'all') return 'BARCHASI';
+  if (scope === 'product' && targetIds.length > 0 && prods.length > 0) {
+    const idSet = new Set(targetIds);
+    const catIds = Array.from(new Set(prods.filter((p) => idSet.has(p.id) && p.categoryId).map((p) => p.categoryId)));
+    if (catIds.length === 1) {
+      const c = cats.find((x) => x.id === catIds[0]);
+      if (c?.nameUz) return c.nameUz.replace(/\(.*?\)/g, '').trim().toUpperCase().slice(0, 14);
+    }
+  }
+  if (scope === 'all' && discountType !== 'info') return 'BARCHASI';
   const cleaned = title.replace(/[-−+]?\d+[\d\s.,]*%?/g, '').replace(/\(.*?\)/g, '').trim();
   const firstWord = cleaned.split(/\s+/).find((w) => w.length >= 3) || 'AKSIYA';
   return firstWord.toUpperCase().slice(0, 14);
+}
+
+function refineAutoSyncedDiscountScopes() {
+  if (!Array.isArray(qtyDiscountRules) || qtyDiscountRules.length === 0) return;
+  const brandNames = Array.from(new Set(products.map((p) => String(p.brand || '').trim()).filter(Boolean)));
+  let changed = false;
+  qtyDiscountRules = qtyDiscountRules.map((r) => {
+    if (r.source !== 'salesdoc') return r;
+    const isInfo = getQtyRuleType(r) === 'info';
+    let next = r;
+    if (r.scope === 'all' && (!Array.isArray(r.targetIds) || r.targetIds.length === 0)) {
+      const inferred = inferSalesDocRuleScope(r.title, categories, brandNames, products);
+      if (inferred.scope !== 'all' && inferred.targetIds.length > 0) {
+        const nextBadge =
+          !r.badgeLabel || r.badgeLabel.toUpperCase() === 'BARCHASI'
+            ? deriveDiscountBadge(r.title, inferred.scope, inferred.targetIds, categories, products, r.discountType)
+            : r.badgeLabel;
+        next = { ...r, scope: inferred.scope, targetIds: inferred.targetIds, badgeLabel: nextBadge };
+        changed = true;
+      }
+    }
+    if (isInfo && (!next.badgeLabel || next.badgeLabel.toUpperCase() === 'BARCHASI')) {
+      const nextBadge = deriveDiscountBadge(next.title, next.scope, next.targetIds || [], categories, products, 'info');
+      if (nextBadge !== next.badgeLabel) {
+        next = { ...next, badgeLabel: nextBadge };
+        changed = true;
+      }
+    }
+    return next;
+  });
+  if (changed) {
+    console.info('Refined auto-synced SalesDoctor discount scopes using product/category transliteration.');
+  }
 }
 
 function extractSalesDocArray(json: any, preferredKeys: string[]): any[] {
@@ -1826,7 +1978,8 @@ function mapSalesDocRecordToRule(
   rec: any,
   prefix: string,
   cats: Category[],
-  brandNames: string[]
+  brandNames: string[],
+  prods: Product[] = []
 ): QtyDiscountRule | null {
   if (!rec || typeof rec !== 'object') return null;
   const sdId = String(rec.SD_id ?? rec.id ?? rec.CS_id ?? '').trim();
@@ -1867,24 +2020,9 @@ function mapSalesDocRecordToRule(
     scope = 'brand';
     targetIds = brIds;
   } else {
-    // Only link scope from title when an exact category or brand name appears inside the bonus title
-    const lower = name.toLowerCase();
-    const matchedCat = cats
-      .filter((c) => !c.isHidden && c.nameUz.trim().length >= 4)
-      .find((c) => {
-        const cleanCat = c.nameUz.replace(/\(.*?\)/g, '').trim().toLowerCase();
-        return cleanCat.length >= 4 && lower.includes(cleanCat);
-      });
-    const matchedBrand = brandNames
-      .filter((b) => b.trim().length >= 4)
-      .find((b) => lower.includes(b.trim().toLowerCase()));
-    if (matchedCat) {
-      scope = 'category';
-      targetIds = [matchedCat.id];
-    } else if (matchedBrand) {
-      scope = 'brand';
-      targetIds = [matchedBrand.trim()];
-    }
+    const inferred = inferSalesDocRuleScope(name, cats, brandNames, prods);
+    scope = inferred.scope;
+    targetIds = inferred.targetIds;
   }
 
   const structPercent = Number(rec.percent ?? rec.discountPercent ?? rec.discount_percent ?? rec.discount ?? 0);
@@ -1911,7 +2049,7 @@ function mapSalesDocRecordToRule(
       unitLabel: byAmount ? "so'm" : structUnit,
       percent: Math.round(structPercent * 100) / 100,
       discountType: 'percent',
-      badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats),
+      badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats, prods),
       description: desc,
       source: 'salesdoc',
       salesDocId: fullSdId,
@@ -1934,7 +2072,7 @@ function mapSalesDocRecordToRule(
       percent: 0,
       discountType: 'fixed',
       discountValue: Math.round(structFixed),
-      badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats),
+      badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats, prods),
       description: desc,
       source: 'salesdoc',
       salesDocId: fullSdId,
@@ -1956,7 +2094,7 @@ function mapSalesDocRecordToRule(
       percent: 0,
       discountType: 'bonus',
       discountValue: structBonus,
-      badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats),
+      badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats, prods),
       description: desc,
       source: 'salesdoc',
       salesDocId: fullSdId,
@@ -1985,7 +2123,7 @@ function mapSalesDocRecordToRule(
         percent: 0,
         discountType: 'bonus',
         discountValue: freeQ,
-        badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats),
+        badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats, prods),
         description: desc,
         source: 'salesdoc',
         salesDocId: fullSdId,
@@ -2015,7 +2153,7 @@ function mapSalesDocRecordToRule(
             unitLabel: "so'm",
             percent: Math.round(pct * 100) / 100,
             discountType: 'percent',
-            badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats),
+            badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats, prods),
             description: desc,
             source: 'salesdoc',
             salesDocId: fullSdId,
@@ -2037,7 +2175,7 @@ function mapSalesDocRecordToRule(
             unitLabel: normalizeUnitFromText(qtyMatch[2]),
             percent: Math.round(pct * 100) / 100,
             discountType: 'percent',
-            badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats),
+            badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats, prods),
             description: desc,
             source: 'salesdoc',
             salesDocId: fullSdId,
@@ -2061,7 +2199,7 @@ function mapSalesDocRecordToRule(
     unitLabel: 'dona',
     percent: 0,
     discountType: 'info',
-    badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats),
+    badgeLabel: deriveDiscountBadge(name, scope, targetIds, cats, prods, 'info'),
     description: desc || name,
     source: 'salesdoc',
     salesDocId: fullSdId,
@@ -2074,14 +2212,16 @@ function mapSalesDocRecordToRule(
 async function syncSalesDocDiscounts(ctx?: {
   categoriesList?: Category[];
   brandNames?: string[];
+  productsList?: Product[];
 }): Promise<{ syncedCount: number; bonusesCount: number; note: string }> {
   if (!salesDocState.baseUrl || !salesDocState.login || !salesDocState.password) {
     throw new Error("SalesDoctor ulanish ma'lumotlari kiritilmagan. Avval SalesDoctor bo'limidan ulaning.");
   }
   const cats = ctx?.categoriesList || categories;
+  const prods = ctx?.productsList || products;
   const brandNames =
     ctx?.brandNames ||
-    Array.from(new Set(products.map((p) => String(p.brand || '').trim()).filter(Boolean)));
+    Array.from(new Set(prods.map((p) => String(p.brand || '').trim()).filter(Boolean)));
 
   const discoveredBonuses: SalesDocBonusItem[] = [];
   const syncedRules: QtyDiscountRule[] = [];
@@ -2111,7 +2251,7 @@ async function syncSalesDocDiscounts(ctx?: {
         rawType: 'bonus',
       });
       if (active) {
-        const mapped = mapSalesDocRecordToRule(b, 'bonus', cats, brandNames);
+        const mapped = mapSalesDocRecordToRule(b, 'bonus', cats, brandNames, prods);
         if (mapped) {
           syncedRules.push(mapped);
           if (getQtyRuleType(mapped) !== 'info') structuredHits += 1;
@@ -2125,8 +2265,13 @@ async function syncSalesDocDiscounts(ctx?: {
   // 2. Optional read-only probes for extended tenant discount/action endpoints (standard API v2 may not expose these)
   const extraMethods: Array<{ method: string; prefix: string; keys: string[] }> = [
     { method: 'getDiscount', prefix: 'discount', keys: ['data', 'discount', 'discounts'] },
+    { method: 'getDiscounts', prefix: 'discount', keys: ['data', 'discount', 'discounts'] },
+    { method: 'getProductDiscount', prefix: 'discount', keys: ['data', 'discount', 'discounts'] },
+    { method: 'getSkidka', prefix: 'discount', keys: ['data', 'skidka', 'discount', 'discounts'] },
     { method: 'getAction', prefix: 'action', keys: ['data', 'action', 'actions'] },
+    { method: 'getActions', prefix: 'action', keys: ['data', 'action', 'actions'] },
     { method: 'getPromotion', prefix: 'promo', keys: ['data', 'promotion', 'promotions'] },
+    { method: 'getPromotions', prefix: 'promo', keys: ['data', 'promotion', 'promotions'] },
     { method: 'getPromo', prefix: 'promo', keys: ['data', 'promo', 'promos'] },
   ];
   for (const probe of extraMethods) {
@@ -2134,7 +2279,7 @@ async function syncSalesDocDiscounts(ctx?: {
       const json = await salesDocCall(probe.method);
       const rows = extractSalesDocArray(json, probe.keys);
       for (const rec of rows) {
-        const mapped = mapSalesDocRecordToRule(rec, probe.prefix, cats, brandNames);
+        const mapped = mapSalesDocRecordToRule(rec, probe.prefix, cats, brandNames, prods);
         if (mapped && mapped.active && !syncedRules.some((r) => r.salesDocId === mapped.salesDocId)) {
           syncedRules.push(mapped);
           if (getQtyRuleType(mapped) !== 'info') structuredHits += 1;
@@ -2163,13 +2308,11 @@ async function syncSalesDocDiscounts(ctx?: {
     note = `SalesDoctor'dan ${syncedRules.length} ta faol chegirma/aksiya avtomatik yuklandi.`;
   } else if (syncedRules.length > 0) {
     const infoCount = syncedRules.length - structuredHits;
-    note = `SalesDoctor'dan ${syncedRules.length} ta aksiya/bonus yuklandi (${structuredHits} tasining sharti avtomatik aniqlandi, ${infoCount} tasiga quyidan aniq shart/kategoriya biriktirishingiz mumkin).`;
+    note = `SalesDoctor'dan ${syncedRules.length} ta faol bonus yuklandi (${structuredHits} tasining sharti avtomatik aniqlandi, ${infoCount} tasi faqat nom bilan keldi). Standart SalesDoctor API v2 foizli skitka va bonus miqdorini bermaydi — quyidan skitkalarni kiriting va bonuslarda «Shartini sozlash» tugmasini bosing (yoki SalesDoctor'da nomiga 10+1 / 20 kg -3% yozing).`;
   } else if (!getBonusSucceeded) {
     note = `SalesDoctor API v2 (getBonus) dan javob olinmadi — avvalgi saqlangan chegirmalar o'zgarishsiz qoldi. Chegirma shartlarini quyidan qo'lda qo'shishingiz ham mumkin.`;
-  } else if (activeBonusCount === 0) {
-    note = `SalesDoctor API v2 (getBonus) da faol aksiya topilmadi. Chegirma shartlarini quyidan qo'lda qo'shishingiz mumkin — ular bazada doimiy saqlanadi.`;
   } else {
-    note = `SalesDoctor'dan ${activeBonusCount} ta bonus dasturi topildi.`;
+    note = `SalesDoctor API v2 (getBonus) da faol aksiya topilmadi. Standart API v2 foizli skitkalarni bermaganligi sababli ularni quyidan bir marta kiriting — bazada doimiy saqlanadi.`;
   }
 
   salesDocState.lastDiscountSyncNote = note;
@@ -2579,7 +2722,11 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
     let discountSyncCount = 0;
     try {
       const sdBrandNames = sdBrands.map((b: any) => String(b?.name || '').trim()).filter(Boolean);
-      const discRes = await syncSalesDocDiscounts({ categoriesList: activeCategories, brandNames: sdBrandNames });
+      const discRes = await syncSalesDocDiscounts({
+        categoriesList: activeCategories,
+        brandNames: sdBrandNames,
+        productsList: mappedProducts,
+      });
       discountSyncCount = discRes.syncedCount;
     } catch (discErr: any) {
       console.warn('SalesDoctor discount sync skipped:', discErr?.message || discErr);
@@ -3612,6 +3759,137 @@ app.get('/api/products', requireTelegramOrAdmin, (req, res) => {
   }
 
   res.json(result);
+});
+
+function normalizePhoneForTel(raw?: string | null): string {
+  const first = String(raw || '').split(/[,;/\n]+/)[0] || '';
+  const cleaned = first.replace(/[^\d+]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('+')) {
+    const digits = cleaned.slice(1).replace(/\D/g, '');
+    return digits.length >= 7 && digits.length <= 15 ? `+${digits}` : '';
+  }
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.length === 9) return `+998${digits}`;
+  if (digits.length === 12 && digits.startsWith('998')) return `+${digits}`;
+  if (digits.length >= 7 && digits.length <= 15) return `+${digits}`;
+  return '';
+}
+
+function formatPhoneDisplay(raw?: string | null): string {
+  const tel = normalizePhoneForTel(raw);
+  if (!tel) return String(raw || '').trim();
+  const uz = tel.match(/^\+998(\d{2})(\d{3})(\d{2})(\d{2})$/);
+  if (uz) return `+998 ${uz[1]} ${uz[2]} ${uz[3]} ${uz[4]}`;
+  return tel;
+}
+
+function escapeHtmlText(s: string): string {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// External-browser dialer landing page for Telegram Mini App (iOS WKWebView blocks direct tel: links)
+// Strictly allowlists only the saved official sales phone or an existing order courier phone (never echoes arbitrary input)
+app.get('/call', (req, res) => {
+  const rawSales = String(systemSettings.contactPhone || '').trim();
+  const salesSource =
+    rawSales && !/^\+?998\s?90\s?123\s?45\s?67$/.test(rawSales) ? rawSales : '+998 99 362 31 33';
+  const salesTel = normalizePhoneForTel(salesSource) || '+998993623133';
+
+  const requestedTel = typeof req.query.phone === 'string' ? normalizePhoneForTel(req.query.phone) : '';
+  let resolvedTel = salesTel;
+  let isSales = true;
+  if (requestedTel && requestedTel !== salesTel) {
+    const allowedCourier = orders.some((o) => normalizePhoneForTel(o.courierPhone) === requestedTel);
+    if (allowedCourier) {
+      resolvedTel = requestedTel;
+      isSales = false;
+    }
+  }
+  if (!/^\+\d{7,15}$/.test(resolvedTel)) {
+    resolvedTel = '+998993623133';
+    isSales = true;
+  }
+
+  const displayPhone = formatPhoneDisplay(resolvedTel);
+  const label = isSales ? "Savdo bo'limi" : 'Yetkazib beruvchi (Kuryer)';
+  const companyName = String(systemSettings.companyName || 'Namdistribution group').trim().slice(0, 80);
+
+  const safeLabel = escapeHtmlText(label);
+  const safeCompany = escapeHtmlText(companyName);
+  const safeDisplay = escapeHtmlText(displayPhone);
+  const safeTel = escapeHtmlText(resolvedTel);
+
+  res
+    .status(200)
+    .setHeader('Content-Type', 'text/html; charset=utf-8')
+    .setHeader('Cache-Control', 'no-store')
+    .setHeader('X-Content-Type-Options', 'nosniff')
+    .setHeader('Referrer-Policy', 'no-referrer')
+    .setHeader('X-Frame-Options', 'DENY')
+    .setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+    .send(`<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>${safeLabel} — ND GROUP</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:20px;background:#111318;color:#111318;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  .card{width:100%;max-width:380px;background:#fff;border-radius:24px;padding:28px 22px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.35)}
+  .logo{width:68px;height:68px;border-radius:999px;border:3px solid #C8102E;object-fit:cover;background:#fff;padding:2px}
+  .brand{margin:12px 0 2px;font-size:18px;font-weight:900;letter-spacing:-.02em}
+  .brand span{color:#C8102E}
+  .sub{margin:0;font-size:12px;color:#52525b;font-weight:600}
+  .role{margin:18px 0 6px;font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#71717a}
+  .phone{margin:0 0 20px;font-size:26px;font-weight:900;font-variant-numeric:tabular-nums;color:#09090b;user-select:all}
+  .btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:52px;border-radius:16px;font-size:15px;font-weight:800;text-decoration:none;border:0;cursor:pointer;margin-top:10px}
+  .btn-primary{background:#C8102E;color:#fff}
+  .btn-primary:active{background:#9E0B22}
+  .btn-sec{background:#f4f4f5;color:#18181b;font-size:14px;min-height:46px}
+  .btn-tg{background:#18181b;color:#fff;font-size:14px;min-height:46px}
+  .hint{margin:14px 0 0;font-size:12px;color:#71717a;line-height:1.4}
+</style>
+</head>
+<body>
+  <main class="card">
+    <img class="logo" src="/brand/nd-logo.webp" alt="ND GROUP" />
+    <h1 class="brand"><span>ND</span> GROUP</h1>
+    <p class="sub">${safeCompany}</p>
+    <p class="role">${safeLabel}</p>
+    <p class="phone">${safeDisplay}</p>
+    <a class="btn btn-primary" href="tel:${safeTel}">Qo'ng'iroq qilish</a>
+    <button class="btn btn-sec" type="button" id="copyBtn" data-phone="${safeDisplay}">Raqamni nusxalash</button>
+    ${isSales ? '<a class="btn btn-tg" href="https://t.me/ndGroupadmin" rel="noopener noreferrer">Telegram\'da yozish</a>' : ''}
+    <p class="hint">Tugmani bossangiz telefon terish oynasi raqam bilan ochiladi.</p>
+  </main>
+  <script>
+    (function(){
+      var b=document.getElementById('copyBtn');
+      if(!b)return;
+      b.addEventListener('click',function(){
+        var p=b.getAttribute('data-phone')||'';
+        if(navigator.clipboard&&navigator.clipboard.writeText){
+          navigator.clipboard.writeText(p).then(function(){b.textContent='Raqam nusxalandi';}).catch(function(){});
+        }else{
+          var t=document.createElement('textarea');t.value=p;document.body.appendChild(t);t.select();
+          try{document.execCommand('copy');b.textContent='Raqam nusxalandi';}catch(e){}
+          t.remove();
+        }
+      });
+    })();
+  </script>
+</body>
+</html>`);
 });
 
 app.get('/api/settings', requireTelegramOrAdmin, (_req, res) => {

@@ -5,6 +5,25 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+@layer base {
+  html,
+  body {
+    overflow-x: clip;
+    max-width: 100%;
+    -webkit-text-size-adjust: 100%;
+    touch-action: manipulation;
+  }
+}
+
+/* Prevent iOS Safari / Telegram WKWebView auto-zoom when focusing compact inputs */
+@supports (-webkit-touch-callout: none) {
+  .tg-mobile-root input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  .tg-mobile-root select,
+  .tg-mobile-root textarea {
+    font-size: 16px;
+  }
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

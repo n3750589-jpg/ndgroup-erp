@@ -1251,7 +1251,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ onSwitchToClientMode, on
                           )}
                         </div>
                         <p className="text-[11px] text-slate-400 mt-0.5">
-                          Mas'ul: <strong className="text-slate-300">{c.contactName}</strong> • <a href={`tel:${c.phone}`} className="font-mono text-amber-400 hover:underline">{c.phone}</a>
+                          Mas'ul: <strong className="text-slate-300">{c.contactName}</strong> • <a href={`tel:${String(c.phone || '').split(/[,;/\n]/)[0].replace(/[^\d+]/g, '')}`} className="font-mono text-amber-400 hover:underline">{c.phone}</a>
                         </p>
                       </div>
 
