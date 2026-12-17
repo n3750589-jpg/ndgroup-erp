@@ -11,7 +11,9 @@ import {
   Minus,
   CheckCircle2,
   Clock,
+  ArrowLeft,
   ArrowRight,
+  Gift,
   RefreshCw,
   PhoneCall,
   Download,
@@ -30,7 +32,26 @@ import {
   QrCode,
   Copy,
 } from 'lucide-react';
-import { Product, Category, Branch, Order, PaymentMethod, SystemSettings, Promotion, PartnerBrand, QtyDiscountRule, calcQtyDiscounts, qtyRuleMatches, isQtyRuleActive } from '../../types';
+import {
+  Product,
+  Category,
+  Branch,
+  Order,
+  PaymentMethod,
+  SystemSettings,
+  Promotion,
+  PartnerBrand,
+  QtyDiscountRule,
+  QtyDiscountApplied,
+  QtyDiscountPending,
+  calcQtyDiscounts,
+  qtyRuleMatches,
+  isQtyRuleActive,
+  formatQtyThreshold,
+  formatQtyRuleHeadline,
+  formatUzs,
+  getQtyRuleType,
+} from '../../types';
 import { getStoreSettings, subscribeStoreSettings, StoreSettings } from '../../utils/storeSettings';
 import {
   getAutoProductImage,
@@ -41,6 +62,14 @@ import {
 } from '../../utils/productUtils';
 import { GuideVideoModal } from './GuideVideoModal';
 import { QrScannerModal } from '../common/QrScannerModal';
+import {
+  TopDiscountsSection,
+  CategoryDiscountBanner,
+  CartAppliedDiscountBanner,
+  CartPendingDiscountBanner,
+  CatalogPendingToast,
+  AllDiscountsSheet,
+} from './DiscountSections';
 import {
   fetchProducts,
   fetchCategories,
@@ -131,11 +160,15 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   const [deliveryAddress, setDeliveryAddress] = useState<string>(() => localStorage.getItem('tg_user_address') || '');
   const [orderComment, setOrderComment] = useState('');
   const [promoCode, setPromoCode] = useState('');
+  const [appliedPromoCode, setAppliedPromoCode] = useState('');
   const [discountAmount, setDiscountAmount] = useState(0);
   const [promoFeedback, setPromoFeedback] = useState<string | null>(null);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [qtyRules, setQtyRules] = useState<QtyDiscountRule[]>([]);
   const [partnerBrands, setPartnerBrands] = useState<PartnerBrand[]>([]);
+  const [selectedDiscountRuleId, setSelectedDiscountRuleId] = useState<string | null>(null);
+  const [isAllDiscountsOpen, setIsAllDiscountsOpen] = useState<boolean>(false);
+  const [dismissedPendingKey, setDismissedPendingKey] = useState<string>('');
 
   // System Settings & GPS Location State (strictly real GPS, never faked)
   const [systemSettings, setSystemSettings] = useState<SystemSettings>({
@@ -650,18 +683,56 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   };
   const brandScopedProducts = availableProducts.filter(matchesSelectedBrand);
 
+  const effectiveUnitPrice = (p: Product) =>
+    p.discountPrice && Number(p.discountPrice) > 0 && Number(p.discountPrice) < Number(p.price)
+      ? Number(p.discountPrice)
+      : Number(p.price);
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const activeQtyRules = [...qtyRules]
+    .filter((r) => isQtyRuleActive(r, todayIso))
+    .sort((a, b) => {
+      const aInfo = getQtyRuleType(a) === 'info' ? 1 : 0;
+      const bInfo = getQtyRuleType(b) === 'info' ? 1 : 0;
+      if (aInfo !== bInfo) return aInfo - bInfo;
+      return (b.percent || 0) - (a.percent || 0) || (b.discountValue || 0) - (a.discountValue || 0);
+    });
+  const activePromotions = promotions.filter(
+    (p) => p.active && (!p.startDate || todayIso >= p.startDate) && (!p.endDate || todayIso <= p.endDate)
+  );
+  const selectedDiscountRule = selectedDiscountRuleId
+    ? activeQtyRules.find((r) => r.id === selectedDiscountRuleId) || null
+    : null;
+  const qtyRuleForProduct = (p: Product) =>
+    activeQtyRules.find((r) => qtyRuleMatches(r, { productId: p.id, categoryId: p.categoryId, brand: p.brand }));
+  const hasProductDiscount = (p: Product) =>
+    Boolean(p.isPromotional) ||
+    effectiveUnitPrice(p) < Number(p.price) ||
+    Boolean(qtyRuleForProduct(p));
+
   const visibleCategories = categories.filter(
     (c) => !c.isHidden && brandScopedProducts.some((p) => p.categoryId === c.id)
   );
 
   useEffect(() => {
-    if (selectedCategory !== 'all' && !visibleCategories.some((c) => c.id === selectedCategory)) {
+    if (
+      selectedCategory !== 'all' &&
+      selectedCategory !== 'promo' &&
+      !visibleCategories.some((c) => c.id === selectedCategory)
+    ) {
       setSelectedCategory('all');
     }
   }, [selectedCategory, visibleCategories.length]);
 
+  useEffect(() => {
+    if (selectedDiscountRuleId && !activeQtyRules.some((r) => r.id === selectedDiscountRuleId)) {
+      setSelectedDiscountRuleId(null);
+    }
+  }, [selectedDiscountRuleId, qtyRules]);
+
   const handleQrCodeDetected = (rawCode: string) => {
     setScanFeedback(null);
+    setSelectedDiscountRuleId(null);
     const term = extractSearchTermFromQr(rawCode);
     const matchedAvailable = findProductByScannedCode(rawCode, availableProducts);
     if (matchedAvailable) {
@@ -690,11 +761,16 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     }
   };
 
-  const categoryOrder = new Map(categories.map((c, i) => [c.id, i]));
-  const filteredProducts = brandScopedProducts.filter((p) => {
-    const matchCat =
-      selectedCategory === 'all' ||
-      (selectedCategory === 'promo' ? Boolean(p.isPromotional) : p.categoryId === selectedCategory);
+  const categoryOrder = new Map<string, number>(categories.map((c, i) => [c.id, i]));
+  const baseProductsForFilter = selectedDiscountRule ? availableProducts : brandScopedProducts;
+  const filteredProducts = baseProductsForFilter.filter((p) => {
+    const matchRule = selectedDiscountRule
+      ? qtyRuleMatches(selectedDiscountRule, { productId: p.id, categoryId: p.categoryId, brand: p.brand })
+      : true;
+    const matchCat = selectedDiscountRule
+      ? true
+      : selectedCategory === 'all' ||
+        (selectedCategory === 'promo' ? hasProductDiscount(p) : p.categoryId === selectedCategory);
     const q = searchQuery.toLowerCase().trim();
     const matchSearch =
       !q ||
@@ -705,7 +781,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       (p.brand && p.brand.toLowerCase().includes(q)) ||
       (p.salesDocId && p.salesDocId.toLowerCase().includes(q)) ||
       (p.salesDocCode1C && p.salesDocCode1C.toLowerCase().includes(q));
-    return matchCat && matchSearch;
+    return matchRule && matchCat && matchSearch;
   }).sort(
     (a, b) =>
       (categoryOrder.get(a.categoryId) ?? 9999) - (categoryOrder.get(b.categoryId) ?? 9999) ||
@@ -714,7 +790,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   );
 
   // "Hammasi" ko'rinishida mahsulotlar kategoriya bo'yicha alohida bo'limlarda chiqadi (aralashib ketmaydi)
-  const isGroupedView = selectedCategory === 'all' && !searchQuery.trim();
+  const isGroupedView = selectedCategory === 'all' && !selectedDiscountRule && !searchQuery.trim();
   const productGroups: Array<{ id: string; title: string; items: Product[] }> = (() => {
     if (!isGroupedView) return [{ id: 'flat', title: '', items: filteredProducts }];
     const map = new Map<string, Product[]>();
@@ -730,8 +806,46 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     }));
   })();
 
+  const contextualDiscountRules: QtyDiscountRule[] = selectedDiscountRule
+    ? [selectedDiscountRule]
+    : selectedCategory === 'promo'
+      ? activeQtyRules
+      : selectedCategory !== 'all'
+        ? activeQtyRules.filter((r) => r.scope === 'category' && r.targetIds.includes(selectedCategory))
+        : selectedBrand
+          ? activeQtyRules.filter(
+              (r) =>
+                r.scope === 'brand' &&
+                r.targetIds.some((t) => t.trim().toLowerCase() === selectedBrand.name.trim().toLowerCase())
+            )
+          : [];
+
+  const getRuleScopeNoun = (rule: QtyDiscountRule | null): string | undefined => {
+    if (!rule) return undefined;
+    if (rule.scope === 'category' && rule.targetIds.length === 1) {
+      const cat = categories.find((c) => c.id === rule.targetIds[0]);
+      const clean = cat?.nameUz?.replace(/\(.*?\)/g, '').trim();
+      return clean ? clean.toLowerCase() : undefined;
+    }
+    if (rule.scope === 'brand' && rule.targetIds.length === 1) {
+      return rule.targetIds[0].trim();
+    }
+    return undefined;
+  };
+
+  const openDiscountRuleInCatalog = (ruleId: string, toggleIfSame = false) => {
+    setSelectedBrandId(null);
+    setSelectedCategory('all');
+    setSearchQuery('');
+    setSelectedDiscountRuleId((prev) => (toggleIfSame && prev === ruleId ? null : ruleId));
+    setActiveTab('catalog');
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {}
+  };
+
   const minOrderAmount = Number(systemSettings.minOrderAmountClient) || 0;
-  const hasPromoProducts = brandScopedProducts.some((p) => p.isPromotional);
+  const hasPromoProducts = brandScopedProducts.some(hasProductDiscount);
   // Savatda: ma'lumotlar bir marta to'ldirilgan bo'lsa — ixcham blok, "O'zgartirish" bilan ochiladi
   // Birinchi marta to'ldirilayotganda forma ochiq turadi; "Saqlash" bosilgach ixcham ko'rinishga o'tadi
   const [isEditingDelivery, setIsEditingDelivery] = useState(
@@ -800,12 +914,15 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     cart.filter((i) => i.product.id === productId).reduce((sum, item) => sum + item.quantity, 0);
 
   const cartSubtotal = cart.reduce(
-    (acc, item) => acc + (item.product.discountPrice || item.product.price) * item.quantity,
+    (acc, item) => acc + effectiveUnitPrice(item.product) * item.quantity,
+    0
+  );
+  const productDiscountSavings = cart.reduce(
+    (acc, item) => acc + Math.max(0, Number(item.product.price) - effectiveUnitPrice(item.product)) * item.quantity,
     0
   );
   const deliveryFee = 0;
-  // Miqdor chegirmalari (admin qo'lda kiritadi; buyurtmada server qayta hisoblaydi)
-  const activeQtyRules = qtyRules.filter((r) => isQtyRuleActive(r));
+  // SalesDoctor va admin chegirmalari (buyurtmada server qayta hisoblaydi)
   const qtyDisc = calcQtyDiscounts(
     activeQtyRules,
     cart.map((c) => ({
@@ -813,14 +930,12 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       categoryId: c.product.categoryId,
       brand: c.product.brand,
       quantity: c.quantity,
-      lineTotal: (c.product.discountPrice || c.product.price) * c.quantity,
-    }))
+      lineTotal: effectiveUnitPrice(c.product) * c.quantity,
+    })),
+    todayIso
   );
-  const qtyRuleForProduct = (p: Product) =>
-    activeQtyRules
-      .filter((r) => qtyRuleMatches(r, { productId: p.id, categoryId: p.categoryId, brand: p.brand }))
-      .sort((a, b) => b.percent - a.percent)[0];
   const finalCartTotal = Math.max(0, cartSubtotal - discountAmount - qtyDisc.total + deliveryFee);
+  const totalCartSavings = Math.round(productDiscountSavings + discountAmount + qtyDisc.total);
   const cartTotalItemsCount = cart.reduce((a, b) => a + b.quantity, 0);
 
   // Telegram'ning pastki katta tugmasi (MainButton): katalogda savat bo'lsa "Savat · N ta · summa"
@@ -853,29 +968,95 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
   }, [activeTab, cart.length, cartTotalItemsCount, finalCartTotal, minOrderAmount]);
   const hasTelegramMainButton = Boolean((window as any).Telegram?.WebApp?.initData && (window as any).Telegram?.WebApp?.MainButton);
 
-  const applyPromo = () => {
+  const applyPromo = (overrideCode?: string) => {
     setPromoFeedback(null);
-    const code = promoCode.trim().toUpperCase();
+    const code = (overrideCode !== undefined ? overrideCode : promoCode).trim().toUpperCase();
     if (!code) {
+      setDiscountAmount(0);
+      setAppliedPromoCode('');
       setPromoFeedback('Promo-kodni kiriting.');
       return;
     }
-    const matched = promotions.find((p) => p.active && p.code.toUpperCase() === code);
+    const matched = activePromotions.find((p) => p.code.trim().toUpperCase() === code);
     if (!matched) {
       setDiscountAmount(0);
+      setAppliedPromoCode('');
       setPromoFeedback('Bunday faol promo-kod topilmadi.');
       return;
     }
     if (cartSubtotal < matched.minOrderAmount) {
-      setPromoFeedback(`Minimal buyurtma summasi: ${matched.minOrderAmount.toLocaleString()} UZS`);
+      const missing = matched.minOrderAmount - cartSubtotal;
+      const benefit =
+        matched.discountType === 'percent'
+          ? Math.round((matched.minOrderAmount * matched.discountValue) / 100)
+          : Math.min(matched.minOrderAmount, matched.discountValue);
+      setDiscountAmount(0);
+      setAppliedPromoCode('');
+      setPromoFeedback(
+        `"${matched.code}" uchun yana ${formatUzs(missing)} so'mlik mahsulot kam — yetkazsangiz ${
+          matched.discountType === 'percent' ? '~' : ''
+        }${formatUzs(benefit)} so'm foyda qilasiz!`
+      );
       return;
     }
     const calcDiscount =
       matched.discountType === 'percent'
         ? Math.round((cartSubtotal * matched.discountValue) / 100)
-        : matched.discountValue;
+        : Math.min(cartSubtotal, matched.discountValue);
     setDiscountAmount(calcDiscount);
-    setPromoFeedback(`"${matched.code}" qo'llanildi: -${calcDiscount.toLocaleString()} UZS`);
+    setAppliedPromoCode(matched.code.trim().toUpperCase());
+    setPromoFeedback(`"${matched.code}" qo'llandi: −${formatUzs(calcDiscount)} so'm foyda`);
+  };
+
+  useEffect(() => {
+    if (!appliedPromoCode) return;
+    if (cartSubtotal <= 0) {
+      setDiscountAmount(0);
+      setAppliedPromoCode('');
+      setPromoFeedback(null);
+      return;
+    }
+    const matched = activePromotions.find((p) => p.code.trim().toUpperCase() === appliedPromoCode);
+    if (!matched) {
+      setDiscountAmount(0);
+      setAppliedPromoCode('');
+      setPromoFeedback(null);
+      return;
+    }
+    if (cartSubtotal < matched.minOrderAmount) {
+      const missing = matched.minOrderAmount - cartSubtotal;
+      const benefit =
+        matched.discountType === 'percent'
+          ? Math.round((matched.minOrderAmount * matched.discountValue) / 100)
+          : Math.min(matched.minOrderAmount, matched.discountValue);
+      setDiscountAmount(0);
+      setAppliedPromoCode('');
+      setPromoFeedback(
+        `"${matched.code}" uchun yana ${formatUzs(missing)} so'mlik mahsulot kam — yetkazsangiz ${
+          matched.discountType === 'percent' ? '~' : ''
+        }${formatUzs(benefit)} so'm foyda qilasiz!`
+      );
+      return;
+    }
+    const nextDisc =
+      matched.discountType === 'percent'
+        ? Math.round((cartSubtotal * matched.discountValue) / 100)
+        : Math.min(cartSubtotal, matched.discountValue);
+    if (nextDisc !== discountAmount) {
+      setDiscountAmount(nextDisc);
+      setPromoFeedback(`"${matched.code}" qo'llandi: −${formatUzs(nextDisc)} so'm foyda`);
+    }
+  }, [cartSubtotal, appliedPromoCode, promotions]);
+
+  const handleSelectPromoFromBanner = (code: string) => {
+    const normalized = code.trim().toUpperCase();
+    setPromoCode(normalized);
+    if (cart.length === 0) {
+      setScanFeedback(`"${normalized}" promo-kodi tayyorlandi — avval mahsulot qo'shing, so'ng savatda qo'llang.`);
+      return;
+    }
+    applyPromo(normalized);
+    setActiveTab('cart');
   };
 
   const handlePlaceOrder = async () => {
@@ -918,17 +1099,20 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
 
     setIsPlacingOrder(true);
     try {
-      const orderItems = cart.map((c) => ({
-        productId: c.product.id,
-        productName: `${c.product.nameUz}${c.selectedSize ? ` (${c.selectedSize})` : ''}${c.selectedColor ? ` [${c.selectedColor}]` : ''}`,
-        barcode: c.product.barcode || '',
-        quantity: c.quantity,
-        unitPrice: c.product.discountPrice || c.product.price,
-        totalPrice: (c.product.discountPrice || c.product.price) * c.quantity,
-        image: getAutoProductImage(c.product),
-        selectedSize: c.selectedSize,
-        selectedColor: c.selectedColor,
-      }));
+      const orderItems = cart.map((c) => {
+        const uPrice = effectiveUnitPrice(c.product);
+        return {
+          productId: c.product.id,
+          productName: `${c.product.nameUz}${c.selectedSize ? ` (${c.selectedSize})` : ''}${c.selectedColor ? ` [${c.selectedColor}]` : ''}`,
+          barcode: c.product.barcode || '',
+          quantity: c.quantity,
+          unitPrice: uPrice,
+          totalPrice: uPrice * c.quantity,
+          image: getAutoProductImage(c.product),
+          selectedSize: c.selectedSize,
+          selectedColor: c.selectedColor,
+        };
+      });
 
       const tgUserId = (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.id;
 
@@ -940,6 +1124,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
         items: orderItems,
         subtotal: cartSubtotal,
         discountTotal: discountAmount,
+        promoCode: appliedPromoCode || undefined,
         cashbackUsed: 0,
         deliveryFee,
         finalTotal: finalCartTotal,
@@ -958,6 +1143,8 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       setCart([]);
       setDiscountAmount(0);
       setPromoCode('');
+      setAppliedPromoCode('');
+      setPromoFeedback(null);
       setActiveTab('order_success');
     } catch (err: any) {
       setCartNotice(err?.message || "Buyurtma yuborishda xatolik yuz berdi. Qaytadan urinib ko'ring.");
@@ -1511,9 +1698,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       </span>
                     </button>
                   );
-                  const isAll = selectedCategory === 'all' && !selectedBrandId;
+                  const isAll = selectedCategory === 'all' && !selectedBrandId && !selectedDiscountRuleId;
                   return (
-                    <div className="space-y-2">
+                    <div className="space-y-2.5">
                       <div className="flex items-center justify-between px-0.5">
                         <span className="text-xs font-extrabold text-neutral-900">⭐ TOP kategoriyalar</span>
                         {!isAll && (
@@ -1522,6 +1709,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             onClick={() => {
                               setSelectedBrandId(null);
                               setSelectedCategory('all');
+                              setSelectedDiscountRuleId(null);
                             }}
                             className="text-[11px] font-bold text-[#C8102E] cursor-pointer"
                           >
@@ -1538,6 +1726,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           onClick: () => {
                             setSelectedBrandId(null);
                             setSelectedCategory('all');
+                            setSelectedDiscountRuleId(null);
                             setSearchQuery('');
                           },
                         })}
@@ -1547,8 +1736,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             label: c.nameUz,
                             img: catImg(c),
                             top: true,
-                            active: selectedCategory === c.id,
-                            onClick: () => setSelectedCategory(selectedCategory === c.id ? 'all' : c.id),
+                            active: !selectedDiscountRuleId && selectedCategory === c.id,
+                            onClick: () => {
+                              setSelectedDiscountRuleId(null);
+                              setSelectedCategory(selectedCategory === c.id ? 'all' : c.id);
+                            },
                           })
                         )}
                         {hasPromoProducts &&
@@ -1556,8 +1748,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             key: 'promo',
                             label: 'Aksiya',
                             emoji: '🔥',
-                            active: selectedCategory === 'promo',
-                            onClick: () => setSelectedCategory(selectedCategory === 'promo' ? 'all' : 'promo'),
+                            active: !selectedDiscountRuleId && selectedCategory === 'promo',
+                            onClick: () => {
+                              setSelectedDiscountRuleId(null);
+                              setSelectedCategory(selectedCategory === 'promo' ? 'all' : 'promo');
+                            },
                           })}
                         {topBrands.map((b) =>
                           circle({
@@ -1565,8 +1760,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             label: b.name,
                             img: b.logoUrl || firstImageOf(productsOfBrand(b)),
                             top: true,
-                            active: selectedBrandId === b.id,
+                            active: !selectedDiscountRuleId && selectedBrandId === b.id,
                             onClick: () => {
+                              setSelectedDiscountRuleId(null);
                               setSelectedBrandId(selectedBrandId === b.id ? null : b.id);
                               setSelectedCategory('all');
                               setSearchQuery('');
@@ -1579,35 +1775,25 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             label: c.nameUz,
                             img: catImg(c),
                             top: true,
-                            active: selectedCategory === c.id,
-                            onClick: () => setSelectedCategory(selectedCategory === c.id ? 'all' : c.id),
+                            active: !selectedDiscountRuleId && selectedCategory === c.id,
+                            onClick: () => {
+                              setSelectedDiscountRuleId(null);
+                              setSelectedCategory(selectedCategory === c.id ? 'all' : c.id);
+                            },
                           })
                         )}
                       </AutoScrollRow>
 
-                      {activeQtyRules.length > 0 && (
-                        <AutoScrollRow>
-                          {activeQtyRules.map((qr) => {
-                            const catTarget = qr.scope === 'category' && qr.targetIds.length === 1 ? qr.targetIds[0] : null;
-                            return (
-                              <button
-                                key={qr.id}
-                                type="button"
-                                onClick={() => {
-                                  if (catTarget) {
-                                    setSelectedBrandId(null);
-                                    setSelectedCategory(catTarget);
-                                  }
-                                }}
-                                className="shrink-0 flex items-center gap-1.5 bg-[#FFF1F3] border border-[#C8102E]/30 rounded-full pl-1 pr-3 py-1 cursor-pointer"
-                              >
-                                <span className="bg-[#C8102E] text-white text-[11px] font-black rounded-full px-2 py-0.5 tabular-nums">−{qr.percent}%</span>
-                                <span className="text-[11px] font-bold text-[#7A0A1C] whitespace-nowrap">{qr.title}</span>
-                              </button>
-                            );
-                          })}
-                        </AutoScrollRow>
-                      )}
+                      <TopDiscountsSection
+                        rules={activeQtyRules}
+                        promotions={activePromotions}
+                        categories={categories}
+                        qtyDisc={qtyDisc}
+                        selectedRuleId={selectedDiscountRuleId}
+                        onSelectRule={(id) => openDiscountRuleInCatalog(id, true)}
+                        onOpenAll={() => setIsAllDiscountsOpen(true)}
+                        onApplyPromoCode={handleSelectPromoFromBanner}
+                      />
 
                       {otherCats.length > 0 && (
                         <>
@@ -1618,8 +1804,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                                 key: 'c_' + c.id,
                                 label: c.nameUz,
                                 img: catImg(c),
-                                active: selectedCategory === c.id,
-                                onClick: () => setSelectedCategory(selectedCategory === c.id ? 'all' : c.id),
+                                active: !selectedDiscountRuleId && selectedCategory === c.id,
+                                onClick: () => {
+                                  setSelectedDiscountRuleId(null);
+                                  setSelectedCategory(selectedCategory === c.id ? 'all' : c.id);
+                                },
                               })
                             )}
                           </AutoScrollRow>
@@ -1628,6 +1817,56 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     </div>
                   );
                 })()}
+
+                {(selectedDiscountRule || selectedCategory !== 'all' || selectedBrand) && (
+                  <div className="space-y-2 pt-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDiscountRuleId(null);
+                          setSelectedCategory('all');
+                          setSelectedBrandId(null);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-extrabold text-[#C8102E] hover:text-[#9E0B22] min-h-[32px] -ml-1 px-1 cursor-pointer"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Hammasi</span>
+                      </button>
+                      <span className="text-[11px] font-bold text-neutral-400 tabular-nums">
+                        {filteredProducts.length} ta mahsulot
+                      </span>
+                    </div>
+                    <h2 className="text-lg font-black text-neutral-950 tracking-tight leading-tight flex items-center gap-2">
+                      {selectedDiscountRule && <Gift className="w-4 h-4 text-[#C8102E] shrink-0" />}
+                      <span className="truncate">
+                        {selectedDiscountRule
+                          ? selectedDiscountRule.title
+                          : selectedCategory === 'promo'
+                            ? 'Aksiya va chegirmalar'
+                            : selectedCategory !== 'all'
+                              ? categories.find((c) => c.id === selectedCategory)?.nameUz || 'Kategoriya'
+                              : selectedBrand?.name || ''}
+                      </span>
+                    </h2>
+                    <CategoryDiscountBanner
+                      rules={contextualDiscountRules}
+                      qtyDisc={qtyDisc}
+                      allProducts={availableProducts}
+                      scopeNoun={
+                        selectedDiscountRule
+                          ? getRuleScopeNoun(selectedDiscountRule)
+                          : selectedCategory !== 'all' && selectedCategory !== 'promo'
+                            ? categories
+                                .find((c) => c.id === selectedCategory)
+                                ?.nameUz?.replace(/\(.*?\)/g, '')
+                                .trim()
+                                .toLowerCase()
+                            : selectedBrand?.name?.trim()
+                      }
+                    />
+                  </div>
+                )}
 
                 {loadError && (
                   <div className="bg-red-50 border border-red-200 text-red-800 p-3.5 rounded-2xl text-xs font-semibold flex items-center gap-2">
@@ -1694,22 +1933,34 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             delay: Math.min(index * 0.02, 0.24),
                             ease: EASE_OUT_EXPO,
                           }}
-                          className={`bg-white border border-neutral-200/90 rounded-2xl p-2.5 sm:p-3 flex flex-col justify-between relative group transition-all duration-200 ${
+                          className={`bg-white border rounded-2xl p-2.5 sm:p-3 flex flex-col justify-between relative group transition-all duration-200 ${
                             isOutOfStock
-                              ? 'opacity-75 bg-neutral-50'
-                              : 'hover:-translate-y-0.5 hover:border-red-500/60 hover:shadow-md'
+                              ? 'opacity-75 bg-neutral-50 border-neutral-200/90'
+                              : p.isPopular
+                                ? 'border-amber-400/90 shadow-xs hover:-translate-y-0.5 hover:border-amber-500 hover:shadow-md'
+                                : 'border-neutral-200/90 hover:-translate-y-0.5 hover:border-red-500/60 hover:shadow-md'
                           }`}
                         >
-                          {p.isPromotional && !isOutOfStock && (
-                            <span className="absolute top-3 left-3 bg-[#C8102E] text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md z-10 tracking-wide">
-                              AKSIYA
-                            </span>
-                          )}
-                          {p.isPopular && !isOutOfStock && (
-                            <span className={`absolute ${p.isPromotional ? 'top-9' : 'top-3'} left-3 bg-amber-400 text-amber-950 text-[10px] font-black px-1.5 py-0.5 rounded-md z-10 tracking-wide shadow-sm`}>
-                              ★ TOP
-                            </span>
-                          )}
+                          {(() => {
+                            const eff = effectiveUnitPrice(p);
+                            const hasPriceDrop = eff < Number(p.price) && Number(p.price) > 0;
+                            const dropPct = hasPriceDrop ? Math.round(((Number(p.price) - eff) / Number(p.price)) * 100) : 0;
+                            const showTopBadge = (p.isPromotional || hasPriceDrop) && !isOutOfStock;
+                            return (
+                              <>
+                                {showTopBadge && (
+                                  <span className="absolute top-3 left-3 bg-[#C8102E] text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md z-10 tracking-wide tabular-nums">
+                                    {hasPriceDrop && dropPct > 0 ? `−${dropPct}%` : 'AKSIYA'}
+                                  </span>
+                                )}
+                                {p.isPopular && !isOutOfStock && (
+                                  <span className={`absolute ${showTopBadge ? 'top-9' : 'top-3'} left-3 bg-amber-400 text-amber-950 text-[10px] font-black px-1.5 py-0.5 rounded-md z-10 tracking-wide shadow-sm`}>
+                                    ★ TOP
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
 
                           {isOutOfStock && (
                             <span className="absolute top-3 left-3 bg-neutral-900 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md z-10">
@@ -1755,18 +2006,47 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                             </div>
                             {(() => {
                               const qr = qtyRuleForProduct(p);
-                              return qr ? (
-                                <div className="text-[10px] font-extrabold text-[#C8102E] mb-1">
-                                  🎁 {qr.minQty} {qr.unitLabel} dan −{qr.percent}%
+                              if (!qr) return null;
+                              const isInfo = getQtyRuleType(qr) === 'info';
+                              const headline = formatQtyRuleHeadline(qr);
+                              const appliedHint = qtyInCart > 0 ? qtyDisc.applied.find((a) => a.ruleId === qr.id) : undefined;
+                              const pendingHint = qtyInCart > 0 ? qtyDisc.pending.find((pe) => pe.ruleId === qr.id) : undefined;
+                              return (
+                                <div className="space-y-0.5 mb-1">
+                                  <div className="text-[10.5px] font-extrabold text-[#C8102E] leading-tight truncate tabular-nums">
+                                    {isInfo ? `• ${qr.title}` : `• ${formatQtyThreshold(qr)} dan ${headline}`}
+                                  </div>
+                                  {appliedHint && (
+                                    <div className="text-[10px] font-extrabold text-emerald-700 leading-tight truncate tabular-nums">
+                                      ✓ {headline} qo&apos;llandi
+                                    </div>
+                                  )}
+                                  {pendingHint && (
+                                    <div className="text-[10px] font-extrabold text-amber-700 leading-tight truncate tabular-nums">
+                                      Yana{' '}
+                                      {pendingHint.basis === 'amount'
+                                        ? `${formatUzs(Math.ceil(pendingHint.missing))} so'm`
+                                        : `${Math.round(pendingHint.missing * 100) / 100} ${pendingHint.unitLabel}`}{' '}
+                                      kam
+                                      {pendingHint.estimatedSavings > 0
+                                        ? ` · ~${formatUzs(pendingHint.estimatedSavings)} foyda`
+                                        : ''}
+                                    </div>
+                                  )}
                                 </div>
-                              ) : null;
+                              );
                             })()}
                           </div>
 
                           <div className="mt-auto pt-2 border-t border-neutral-100">
                             <div className="mb-2 leading-tight">
+                              {effectiveUnitPrice(p) < Number(p.price) && (
+                                <div className="text-[10.5px] text-neutral-400 line-through font-semibold tabular-nums">
+                                  {formatUzs(p.price)} so&apos;m
+                                </div>
+                              )}
                               <div className="text-[15px] font-extrabold text-neutral-950 tabular-nums whitespace-nowrap">
-                                {(p.discountPrice || p.price).toLocaleString('ru-RU')} <span className="text-[11px] font-bold">so&apos;m</span>
+                                {formatUzs(effectiveUnitPrice(p))} <span className="text-[11px] font-bold">so&apos;m</span>
                               </div>
                               <div className="text-[10px] text-neutral-500 font-medium">1 {p.unit || 'dona'} uchun</div>
                             </div>
@@ -1887,78 +2167,185 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                   <>
                     <div className="space-y-2">
                       <h3 className="text-xs font-bold text-neutral-700">Tanlangan mahsulotlar:</h3>
-                      <AnimatePresence>
-                        {[...cart]
-                          .sort(
-                            (a, b) =>
-                              (categoryOrder.get(a.product.categoryId) ?? 9999) -
-                                (categoryOrder.get(b.product.categoryId) ?? 9999) ||
-                              a.product.nameUz.localeCompare(b.product.nameUz)
+                      {(() => {
+                        const sortedCart = [...cart].sort(
+                          (a, b) =>
+                            (categoryOrder.get(a.product.categoryId) ?? 9999) -
+                              (categoryOrder.get(b.product.categoryId) ?? 9999) ||
+                            a.product.nameUz.localeCompare(b.product.nameUz)
+                        );
+                        const bannersByIndex = new Map<
+                          number,
+                          { applied: QtyDiscountApplied[]; pending: QtyDiscountPending[] }
+                        >();
+                        const orphanApplied: QtyDiscountApplied[] = [];
+                        const orphanPending: QtyDiscountPending[] = [];
+
+                        const pushToLastMatch = (
+                          productIds: string[],
+                          cb: (bucket: { applied: QtyDiscountApplied[]; pending: QtyDiscountPending[] }) => void,
+                          onMiss: () => void
+                        ) => {
+                          let lastIdx = -1;
+                          sortedCart.forEach((ci, idx) => {
+                            if (productIds.includes(ci.product.id)) lastIdx = idx;
+                          });
+                          if (lastIdx === -1) {
+                            onMiss();
+                            return;
+                          }
+                          if (!bannersByIndex.has(lastIdx)) {
+                            bannersByIndex.set(lastIdx, { applied: [], pending: [] });
+                          }
+                          cb(bannersByIndex.get(lastIdx)!);
+                        };
+
+                        qtyDisc.applied.forEach((a) =>
+                          pushToLastMatch(
+                            a.matchingProductIds,
+                            (b) => b.applied.push(a),
+                            () => orphanApplied.push(a)
                           )
-                          .map((item, idx) => {
-                          const imgSrc = failedImages[item.product.id] ? '' : getAutoProductImage(item.product);
+                        );
+                        qtyDisc.pending.forEach((pe) =>
+                          pushToLastMatch(
+                            pe.matchingProductIds,
+                            (b) => b.pending.push(pe),
+                            () => orphanPending.push(pe)
+                          )
+                        );
+
+                        const renderPendingBanner = (pe: QtyDiscountPending) => {
+                          const matchingLines = sortedCart.filter((ci) => pe.matchingProductIds.includes(ci.product.id));
+                          let quickAddQty: number | undefined;
+                          let quickAddLabel: string | undefined;
+                          let onQuickAdd: (() => void) | undefined;
+                          if (matchingLines.length === 1) {
+                            const single = matchingLines[0];
+                            const uPrice = effectiveUnitPrice(single.product);
+                            const needed =
+                              pe.basis === 'amount'
+                                ? uPrice > 0
+                                  ? Math.ceil(pe.missing / uPrice)
+                                  : 0
+                                : Math.ceil(pe.missing);
+                            const stock = getTotalStock(single.product, selectedBranch?.id);
+                            if (needed >= 1 && needed <= 500 && single.quantity + needed <= stock) {
+                              quickAddQty = needed;
+                              quickAddLabel =
+                                pe.basis === 'amount'
+                                  ? `${needed} ${single.product.unit || 'dona'}`
+                                  : `${needed} ${pe.unitLabel || single.product.unit || 'dona'}`;
+                              onQuickAdd = () =>
+                                updateCartQty(single.product.id, needed, single.selectedSize, single.selectedColor);
+                            }
+                          }
                           return (
-                            <motion.div
-                              layout
-                              key={`${item.product.id}_${item.selectedSize}_${item.selectedColor}_${idx}`}
-                              initial={{ opacity: 0, y: 8 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              exit={{ opacity: 0, x: -20 }}
-                              transition={{ duration: 0.16 }}
-                              className="bg-white p-3 rounded-2xl border border-neutral-200 flex items-center justify-between gap-3"
-                            >
-                              {imgSrc ? (
-                                <img
-                                  src={imgSrc}
-                                  alt={item.product.nameUz}
-                                  referrerPolicy="no-referrer"
-                                  onError={() =>
-                                    setFailedImages((prev) => ({ ...prev, [item.product.id]: true }))
-                                  }
-                                  className="w-12 h-12 object-contain p-1 rounded-xl bg-neutral-50 shrink-0 border border-neutral-200"
-                                />
-                              ) : (
-                                <div className="w-12 h-12 rounded-xl bg-neutral-50 border border-neutral-200 flex items-center justify-center text-neutral-300 shrink-0">
-                                  <Package className="w-6 h-6" />
-                                </div>
-                              )}
-                              <div className="flex-1 min-w-0">
-                                <h4 className="text-xs font-bold text-neutral-900 line-clamp-2 leading-snug">{item.product.nameUz}</h4>
-                                <div className="text-[10px] text-neutral-500 font-semibold">
-                                  {categories.find((c) => c.id === item.product.categoryId)?.nameUz || 'Boshqa'}
-                                </div>
-                                {(item.selectedSize || item.selectedColor) && (
-                                  <div className="text-[11px] text-neutral-500">
-                                    {[item.selectedSize, item.selectedColor].filter(Boolean).join(' · ')}
-                                  </div>
-                                )}
-                                <p className="text-xs text-[#C8102E] font-extrabold font-mono tabular-nums mt-0.5">
-                                  {((item.product.discountPrice || item.product.price) * item.quantity).toLocaleString('ru-RU')} so&apos;m
-                                </p>
-                              </div>
-                              <div className="flex items-center gap-2 bg-neutral-100 p-1 rounded-xl border border-neutral-200">
-                                <button
-                                  onClick={() => updateCartQty(item.product.id, -1, item.selectedSize, item.selectedColor)}
-                                  className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-neutral-700 hover:text-[#C8102E] border border-neutral-200 cursor-pointer"
-                                  aria-label="Kamaytirish"
-                                >
-                                  <Minus className="w-3.5 h-3.5" />
-                                </button>
-                                <span className="text-xs font-bold text-neutral-900 w-5 text-center tabular-nums">
-                                  {item.quantity}
-                                </span>
-                                <button
-                                  onClick={() => addToCart(item.product, item.selectedSize, item.selectedColor)}
-                                  className="w-8 h-8 bg-[#C8102E] text-white rounded-lg flex items-center justify-center hover:bg-[#A50D26] cursor-pointer"
-                                  aria-label="Ko'paytirish"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </motion.div>
+                            <CartPendingDiscountBanner
+                              key={`pending-${pe.ruleId}`}
+                              pending={pe}
+                              quickAddQty={quickAddQty}
+                              quickAddLabel={quickAddLabel}
+                              onQuickAdd={onQuickAdd}
+                              onBrowseRule={(ruleId) => openDiscountRuleInCatalog(ruleId, false)}
+                            />
                           );
-                        })}
-                      </AnimatePresence>
+                        };
+
+                        return (
+                          <div className="space-y-2">
+                            <AnimatePresence>
+                              {sortedCart.map((item, idx) => {
+                                const imgSrc = failedImages[item.product.id] ? '' : getAutoProductImage(item.product);
+                                const uPrice = effectiveUnitPrice(item.product);
+                                const bucket = bannersByIndex.get(idx);
+                                return (
+                                  <motion.div
+                                    layout
+                                    key={`${item.product.id}_${item.selectedSize || ''}_${item.selectedColor || ''}_${idx}`}
+                                    initial={{ opacity: 0, y: 8 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    exit={{ opacity: 0, x: -20 }}
+                                    transition={{ duration: 0.16 }}
+                                    className="space-y-2"
+                                  >
+                                    <div className="bg-white p-3 rounded-2xl border border-neutral-200 flex items-center justify-between gap-3">
+                                      {imgSrc ? (
+                                        <img
+                                          src={imgSrc}
+                                          alt={item.product.nameUz}
+                                          referrerPolicy="no-referrer"
+                                          onError={() =>
+                                            setFailedImages((prev) => ({ ...prev, [item.product.id]: true }))
+                                          }
+                                          className="w-12 h-12 object-contain p-1 rounded-xl bg-neutral-50 shrink-0 border border-neutral-200"
+                                        />
+                                      ) : (
+                                        <div className="w-12 h-12 rounded-xl bg-neutral-50 border border-neutral-200 flex items-center justify-center text-neutral-300 shrink-0">
+                                          <Package className="w-6 h-6" />
+                                        </div>
+                                      )}
+                                      <div className="flex-1 min-w-0">
+                                        <h4 className="text-xs font-bold text-neutral-900 line-clamp-2 leading-snug">
+                                          {item.product.nameUz}
+                                        </h4>
+                                        <div className="text-[10px] text-neutral-500 font-semibold">
+                                          {item.quantity} {item.product.unit || 'dona'} ·{' '}
+                                          {categories.find((c) => c.id === item.product.categoryId)?.nameUz || 'Boshqa'}
+                                        </div>
+                                        {(item.selectedSize || item.selectedColor) && (
+                                          <div className="text-[11px] text-neutral-500">
+                                            {[item.selectedSize, item.selectedColor].filter(Boolean).join(' · ')}
+                                          </div>
+                                        )}
+                                        <div className="flex items-center gap-1.5 mt-0.5">
+                                          <p className="text-xs text-[#C8102E] font-extrabold font-mono tabular-nums">
+                                            {formatUzs(uPrice * item.quantity)} so&apos;m
+                                          </p>
+                                          {uPrice < Number(item.product.price) && (
+                                            <span className="text-[10px] text-neutral-400 line-through tabular-nums">
+                                              {formatUzs(Number(item.product.price) * item.quantity)}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-2 bg-neutral-100 p-1 rounded-xl border border-neutral-200">
+                                        <button
+                                          onClick={() =>
+                                            updateCartQty(item.product.id, -1, item.selectedSize, item.selectedColor)
+                                          }
+                                          className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-neutral-700 hover:text-[#C8102E] border border-neutral-200 cursor-pointer"
+                                          aria-label="Kamaytirish"
+                                        >
+                                          <Minus className="w-3.5 h-3.5" />
+                                        </button>
+                                        <span className="text-xs font-bold text-neutral-900 w-5 text-center tabular-nums">
+                                          {item.quantity}
+                                        </span>
+                                        <button
+                                          onClick={() => addToCart(item.product, item.selectedSize, item.selectedColor)}
+                                          className="w-8 h-8 bg-[#C8102E] text-white rounded-lg flex items-center justify-center hover:bg-[#A50D26] cursor-pointer"
+                                          aria-label="Ko'paytirish"
+                                        >
+                                          <Plus className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                    {bucket?.applied.map((a) => (
+                                      <CartAppliedDiscountBanner key={`applied-${a.ruleId}`} applied={a} />
+                                    ))}
+                                    {bucket?.pending.map(renderPendingBanner)}
+                                  </motion.div>
+                                );
+                              })}
+                            </AnimatePresence>
+                            {orphanApplied.map((a) => (
+                              <CartAppliedDiscountBanner key={`applied-${a.ruleId}`} applied={a} />
+                            ))}
+                            {orphanPending.map(renderPendingBanner)}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Delivery Details & Real GPS */}
@@ -2192,7 +2579,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                       </div>
                     )}
 
-                    {promotions.length > 0 && (
+                    {(activePromotions.length > 0 || Boolean(promoCode)) && (
                       <div className="space-y-1.5">
                         <div className="flex gap-2">
                           <input
@@ -2204,45 +2591,68 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                           />
                           <button
                             type="button"
-                            onClick={applyPromo}
+                            onClick={() => applyPromo()}
                             className="min-h-[44px] bg-neutral-900 hover:bg-neutral-800 text-white font-bold px-4 py-2 rounded-xl text-xs cursor-pointer"
                           >
                             Qo&apos;llash
                           </button>
                         </div>
-                        {promoFeedback && <p className="text-[11px] font-semibold text-neutral-800 px-1">{promoFeedback}</p>}
+                        {promoFeedback && (
+                          <p
+                            className={`text-[11px] font-semibold px-1 leading-snug ${
+                              appliedPromoCode && discountAmount > 0 ? 'text-emerald-700' : 'text-amber-800'
+                            }`}
+                          >
+                            {promoFeedback}
+                          </p>
+                        )}
                       </div>
                     )}
 
                     <div className="bg-white p-4 rounded-2xl border border-neutral-200 space-y-1.5 text-xs text-neutral-700">
-                      <div className="flex justify-between">
-                        <span>Mahsulotlar:</span>
-                        <span className="font-bold tabular-nums">{cartSubtotal.toLocaleString()} UZS</span>
+                      <div className="flex justify-between gap-2">
+                        <span>Mahsulotlar</span>
+                        <span className="font-bold text-neutral-900 tabular-nums whitespace-nowrap">
+                          {formatUzs(cartSubtotal)} so&apos;m
+                        </span>
                       </div>
+                      {productDiscountSavings > 0 && (
+                        <div className="flex justify-between gap-2 text-emerald-700 font-bold tabular-nums">
+                          <span>Mahsulot chegirmalari</span>
+                          <span className="whitespace-nowrap">−{formatUzs(productDiscountSavings)} so&apos;m</span>
+                        </div>
+                      )}
                       {discountAmount > 0 && (
-                        <div className="flex justify-between text-[#C8102E] font-bold tabular-nums">
-                          <span>Promo-kod chegirmasi:</span>
-                          <span>-{discountAmount.toLocaleString()} UZS</span>
+                        <div className="flex justify-between gap-2 text-emerald-700 font-bold tabular-nums">
+                          <span>Promo-kod ({appliedPromoCode})</span>
+                          <span className="whitespace-nowrap">−{formatUzs(discountAmount)} so&apos;m</span>
                         </div>
                       )}
                       {qtyDisc.applied.map((a) => (
-                        <div key={a.ruleId} className="flex justify-between text-emerald-700 font-bold tabular-nums">
-                          <span>✅ {a.title} −{a.percent}%</span>
-                          <span>-{a.amount.toLocaleString()} UZS</span>
+                        <div key={a.ruleId} className="flex justify-between gap-2 text-emerald-700 font-bold tabular-nums">
+                          <span className="truncate">
+                            {a.discountType === 'bonus'
+                              ? `Bonus (${a.title})`
+                              : a.discountType === 'fixed'
+                                ? `Chegirma (${a.title})`
+                                : `Chegirma (${a.title} −${Math.round(a.percent * 100) / 100}%)`}
+                          </span>
+                          <span className="whitespace-nowrap">
+                            {a.discountType === 'bonus'
+                              ? `+${a.bonusQty} ${a.bonusProductName || a.unitLabel}`
+                              : `−${formatUzs(a.amount)} so'm`}
+                          </span>
                         </div>
                       ))}
-                      {qtyDisc.pending.map((p) => (
-                        <div key={p.ruleId} className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5">
-                          ⏳ {p.title} −{p.percent}% uchun yana <b>{p.missing} {p.unitLabel}</b> qo&apos;shing
-                          <div className="h-1.5 bg-amber-200 rounded-full mt-1 overflow-hidden">
-                            <div className="h-full bg-amber-500 rounded-full" style={{ width: `${Math.min(100, Math.round((p.qty / p.minQty) * 100))}%` }} />
-                          </div>
-                        </div>
-                      ))}
-                      <div className="flex justify-between font-black text-sm text-neutral-950 pt-2 border-t border-neutral-200 tabular-nums">
-                        <span>Jami to&apos;lov:</span>
-                        <span>{finalCartTotal.toLocaleString()} UZS</span>
+                      <div className="flex justify-between gap-2 font-black text-base text-neutral-950 pt-2 border-t border-neutral-200 tabular-nums">
+                        <span>Jami</span>
+                        <span className="whitespace-nowrap">{formatUzs(finalCartTotal)} so&apos;m</span>
                       </div>
+                      {totalCartSavings > 0 && (
+                        <div className="pt-1 text-[11px] font-extrabold text-emerald-700 text-right tabular-nums">
+                          Jami foydangiz: {formatUzs(totalCartSavings)} so&apos;m
+                        </div>
+                      )}
                     </div>
 
                     {systemSettings.checkoutNoticeEnabled !== false && systemSettings.checkoutNoticeText && !termsRemembered && (
@@ -2783,6 +3193,29 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
         </div>
       </main>
 
+      {/* Live floating promo prompt when buyer has an unfinished discount while browsing */}
+      <AnimatePresence>
+        {(() => {
+          const topPending = activeTab === 'catalog' ? qtyDisc.pending[0] : undefined;
+          if (!topPending) return null;
+          if (contextualDiscountRules.some((r) => r.id === topPending.ruleId)) return null;
+          const pendingKey = `${topPending.ruleId}:${topPending.qty}:${cartTotalItemsCount}`;
+          if (dismissedPendingKey === pendingKey) return null;
+          const hasDock = cart.length > 0 && activeTab === 'catalog' && !hasTelegramMainButton;
+          const hasMinBar = minOrderAmount > 0 && finalCartTotal < minOrderAmount;
+          return (
+            <CatalogPendingToast
+              key={`toast-${topPending.ruleId}`}
+              pending={topPending}
+              hasFloatingCartDock={hasDock}
+              extraDockHeight={hasMinBar}
+              onOpenRule={(ruleId) => openDiscountRuleInCatalog(ruleId, false)}
+              onDismiss={() => setDismissedPendingKey(pendingKey)}
+            />
+          );
+        })()}
+      </AnimatePresence>
+
       {/* 3. FLOATING CART DOCK (Always anchored above the fixed bottom footer) */}
       <AnimatePresence>
         {cart.length > 0 && activeTab === 'catalog' && !hasTelegramMainButton && (
@@ -2895,7 +3328,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
               exit={{ opacity: 0, y: 24, scale: 0.97 }}
               transition={{ type: 'spring', stiffness: 360, damping: 28 }}
               onClick={(e) => e.stopPropagation()}
-              className="bg-white border border-neutral-200 rounded-t-3xl sm:rounded-3xl p-5 max-w-md w-full space-y-4 shadow-2xl relative"
+              className="bg-white border border-neutral-200 rounded-t-3xl sm:rounded-3xl p-5 max-w-md w-full max-h-[90dvh] overflow-y-auto space-y-4 shadow-2xl relative"
             >
               <button
                 onClick={() => setSelectedProductModal(null)}
@@ -2930,11 +3363,36 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                   <h3 className="font-bold text-neutral-900 text-sm leading-snug mt-0.5">
                     {selectedProductModal.nameUz}
                   </h3>
-                  <div className="text-base font-extrabold text-neutral-950 font-mono tabular-nums mt-1">
-                    {(selectedProductModal.discountPrice || selectedProductModal.price).toLocaleString()} UZS
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <div className="text-base font-extrabold text-neutral-950 font-mono tabular-nums">
+                      {formatUzs(effectiveUnitPrice(selectedProductModal))} so&apos;m
+                    </div>
+                    {effectiveUnitPrice(selectedProductModal) < Number(selectedProductModal.price) && (
+                      <span className="text-xs text-neutral-400 line-through font-semibold tabular-nums">
+                        {formatUzs(selectedProductModal.price)} so&apos;m
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
+
+              {(() => {
+                const modalRules = activeQtyRules.filter((r) =>
+                  qtyRuleMatches(r, {
+                    productId: selectedProductModal.id,
+                    categoryId: selectedProductModal.categoryId,
+                    brand: selectedProductModal.brand,
+                  })
+                );
+                return modalRules.length > 0 ? (
+                  <CategoryDiscountBanner
+                    rules={modalRules}
+                    qtyDisc={qtyDisc}
+                    allProducts={availableProducts}
+                    scopeNoun={modalRules.length === 1 ? getRuleScopeNoun(modalRules[0]) : undefined}
+                  />
+                ) : null;
+              })()}
 
               {selectedProductModal.sizes && selectedProductModal.sizes.length > 0 && (
                 <div className="space-y-1.5">
@@ -3035,6 +3493,19 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
         open={isGuideModalOpen}
         hasCustomVideo={hasGuideVideo}
         onClose={() => setIsGuideModalOpen(false)}
+      />
+
+      {/* All Active Discounts Sheet */}
+      <AllDiscountsSheet
+        open={isAllDiscountsOpen}
+        onClose={() => setIsAllDiscountsOpen(false)}
+        rules={activeQtyRules}
+        promotions={activePromotions}
+        categories={categories}
+        allProducts={availableProducts}
+        qtyDisc={qtyDisc}
+        onSelectRule={(ruleId) => openDiscountRuleInCatalog(ruleId, false)}
+        onApplyPromoCode={handleSelectPromoFromBanner}
       />
 
       {/* Camera QR & Barcode Scanner Modal */}

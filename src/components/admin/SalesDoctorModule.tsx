@@ -16,6 +16,7 @@ import {
   Users,
   MapPin,
   Image as ImageIcon,
+  Gift,
 } from 'lucide-react';
 import { SalesDocConfigStatus } from '../../types';
 import { fetchSalesDocConfig, connectSalesDoc, syncSalesDoc, syncSalesDocPhotos } from '../../services/api';
@@ -98,7 +99,7 @@ export const SalesDoctorModule: React.FC = () => {
         const c = res.config.syncedCounts;
         setStatusMessage({
           type: 'success',
-          text: `Sinxronizatsiya yakunlandi: ${c.products} ta mahsulot, ${c.categories} ta kategoriya, ${c.warehouses} ta ombor, ${c.priceTypes} ta narx turi yuklandi.`,
+          text: `Sinxronizatsiya yakunlandi: ${c.products} ta mahsulot, ${c.categories} ta kategoriya, ${c.discounts ?? 0} ta aksiya/bonus, ${c.warehouses} ta ombor, ${c.priceTypes} ta narx turi yuklandi.`,
         });
       } else {
         setStatusMessage({ type: 'error', text: res.error || "Sinxronizatsiya xatosi." });
@@ -156,7 +157,7 @@ export const SalesDoctorModule: React.FC = () => {
               </span>
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Mahsulotlar katalogi, rasmlar, kategoriyalar, narxlar (getPrice) va ombor qoldiqlari (getStock) to‘g‘ridan-to‘g‘ri SalesDoctor bazasidan yuklanadi va serverga saqlanadi.
+              Mahsulotlar katalogi, rasmlar, kategoriyalar, narxlar (getPrice), ombor qoldiqlari (getStock) va aksiyalar/bonuslar (getBonus) to‘g‘ridan-to‘g‘ri SalesDoctor bazasidan yuklanadi va serverga saqlanadi.
             </p>
           </div>
         </div>
@@ -205,6 +206,13 @@ export const SalesDoctorModule: React.FC = () => {
         <div className="p-3.5 rounded-2xl border bg-amber-50 border-amber-300 text-amber-900 flex items-center gap-2 font-semibold">
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
           <span>{config.lastSyncError || config.lastPhotoSyncError}</span>
+        </div>
+      )}
+
+      {config?.lastDiscountSyncNote && (
+        <div className="p-3 rounded-2xl border bg-sky-50 border-sky-200 text-sky-900 flex items-center gap-2 font-medium text-[11px]">
+          <Gift className="w-4 h-4 text-sky-600 shrink-0" />
+          <span>{config.lastDiscountSyncNote}</span>
         </div>
       )}
 
@@ -360,6 +368,7 @@ export const SalesDoctorModule: React.FC = () => {
           { label: 'Hududlar', val: config?.syncedCounts.territories ?? 0, icon: MapPin, color: 'text-purple-600 bg-purple-50' },
           { label: "O'lchov Birliklari", val: config?.syncedCounts.units ?? 0, icon: Database, color: 'text-teal-600 bg-teal-50' },
           { label: 'Brendlar', val: config?.syncedCounts.brands ?? 0, icon: Building2, color: 'text-slate-700 bg-slate-100' },
+          { label: 'Aksiya va bonuslar', val: config?.syncedCounts.discounts ?? 0, icon: Gift, color: 'text-rose-600 bg-rose-50' },
         ].map((card) => {
           const Icon = card.icon;
           return (

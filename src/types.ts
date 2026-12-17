@@ -85,6 +85,8 @@ export interface Product {
   salesDocId?: string;
   salesDocCode1C?: string;
   salesDocImageId?: string;
+  weight?: number;
+  packQuantity?: number;
   createdAt?: string;
 }
 
@@ -136,8 +138,17 @@ export interface Order {
   proofImage?: string;
   salesDocOrderId?: string;
   salesDocSyncError?: string;
+  promoCode?: string;
   /** Qo'llangan miqdor chegirmalari (server hisoblaydi) */
-  appliedQtyDiscounts?: { title: string; percent: number; amount: number }[];
+  appliedQtyDiscounts?: {
+    ruleId?: string;
+    title: string;
+    percent: number;
+    discountType?: 'percent' | 'fixed' | 'bonus';
+    bonusQty?: number;
+    bonusProductName?: string;
+    amount: number;
+  }[];
   createdAt: string;
   updatedAt: string;
 }
@@ -357,6 +368,15 @@ export interface TelegramAdminEntry {
   active: boolean;
 }
 
+export interface SalesDocBonusItem {
+  sdId: string;
+  csId?: string;
+  name: string;
+  active: boolean;
+  linkedRuleId?: string;
+  rawType?: string;
+}
+
 export interface SalesDocConfigStatus {
   configured: boolean;
   connected: boolean;
@@ -374,6 +394,8 @@ export interface SalesDocConfigStatus {
   cachedPhotosCount?: number;
   totalPhotoProductsCount?: number;
   lastPhotoSyncError?: string | null;
+  lastDiscountSyncAt?: string | null;
+  lastDiscountSyncNote?: string | null;
   syncedCounts: {
     categories: number;
     products: number;
@@ -383,25 +405,44 @@ export interface SalesDocConfigStatus {
     clients: number;
     territories: number;
     priceTypes: number;
+    discounts?: number;
   };
+  bonuses?: SalesDocBonusItem[];
   filials: Array<{ name: string; domain: string; prefix: string; filial_id: string }>;
   availablePriceTypes: Array<{ SD_id: string; CS_id?: string; name: string; type?: string; active?: string }>;
   availableWarehouses: Array<{ SD_id: string; CS_id?: string; name: string; active?: string }>;
 }
 
+export type QtyDiscountType = 'percent' | 'fixed' | 'bonus' | 'info';
 
-/** Qo'lda kiritiladigan miqdor chegirmasi: masalan, «Semichka 20 kg dan −3%», «Brando 4 korobka dan −3%». */
+/** SalesDoctor'dan sinxronlangan yoki admin qo'lda kiritgan chegirma/aksiya qoidasi. */
 export interface QtyDiscountRule {
   id: string;
   title: string;
-  scope: 'category' | 'brand' | 'product';
-  /** category → kategoriya ID; brand → brend nomi (mahsulotdagi brend); product → mahsulot ID */
+  /** all → barcha mahsulotlar; category → kategoriya ID; brand → brend nomi; product → mahsulot ID */
+  scope: 'all' | 'category' | 'brand' | 'product';
   targetIds: string[];
-  /** Minimal miqdor — mahsulotning o'z birligida (kg, korobka, dona) savatdagi jami */
+  /** Hisob turi: qty — miqdor (kg, korobka, dona); amount — summa (so'm). Bo'lmasa — qty */
+  basis?: 'qty' | 'amount';
+  /** Chegara: basis=qty bo'lsa miqdor, basis=amount bo'lsa so'm (info aksiyada 0 bo'lishi mumkin) */
   minQty: number;
   /** Ko'rsatish uchun birlik: kg, korobka, dona */
   unitLabel: string;
   percent: number;
+  /** percent (standart), fixed (so'm), bonus (bepul mahsulot), info (SalesDoctor'dan faqat nomi kelgan aksiya) */
+  discountType?: QtyDiscountType;
+  /** fixed bo'lsa so'm summasi, bonus bo'lsa bepul miqdor */
+  discountValue?: number;
+  bonusProductId?: string;
+  bonusProductName?: string;
+  /** Kartochka o'ng burchagidagi qisqa teg (masalan: SEMICHKA, BRANDO) */
+  badgeLabel?: string;
+  /** Qo'shimcha shart matni */
+  description?: string;
+  /** Qoida manbasi: manual (admin) yoki salesdoc (SalesDoctor sinxron) */
+  source?: 'manual' | 'salesdoc';
+  /** SalesDoctor bonus/aksiya ID si */
+  salesDocId?: string;
   active: boolean;
   startDate?: string;
   endDate?: string;
@@ -415,13 +456,68 @@ export interface QtyDiscountLine {
   lineTotal: number;
 }
 
+export interface QtyDiscountApplied {
+  ruleId: string;
+  title: string;
+  badgeLabel?: string;
+  percent: number;
+  discountType: 'percent' | 'fixed' | 'bonus';
+  discountValue?: number;
+  bonusQty?: number;
+  bonusProductId?: string;
+  bonusProductName?: string;
+  basis: 'qty' | 'amount';
+  qty: number;
+  minQty: number;
+  unitLabel: string;
+  amount: number;
+  matchingProductIds: string[];
+}
+
+export interface QtyDiscountPending {
+  ruleId: string;
+  title: string;
+  badgeLabel?: string;
+  percent: number;
+  discountType: 'percent' | 'fixed' | 'bonus';
+  discountValue?: number;
+  bonusQty?: number;
+  bonusProductName?: string;
+  qty: number;
+  minQty: number;
+  missing: number;
+  unitLabel: string;
+  basis: 'qty' | 'amount';
+  currentTotal: number;
+  referenceUnitPrice: number;
+  /** Aksiya shartiga yetkazsa qancha so'm foyda qilishi */
+  estimatedSavings: number;
+  progressPercent: number;
+  matchingProductIds: string[];
+}
+
 export interface QtyDiscountResult {
   total: number;
-  applied: { ruleId: string; title: string; percent: number; qty: number; unitLabel: string; amount: number }[];
-  pending: { ruleId: string; title: string; percent: number; qty: number; minQty: number; missing: number; unitLabel: string }[];
+  applied: QtyDiscountApplied[];
+  pending: QtyDiscountPending[];
+  /** Har bir mahsulot ID bo'yicha qo'llangan eng katta foiz (SalesDoctor setOrder.discount uchun) */
+  linePercentByProductId: Record<string, number>;
+}
+
+export function formatUzs(value: number): string {
+  const n = Math.round(Number(value) || 0);
+  return n.toLocaleString('ru-RU').replace(/\u00a0/g, ' ');
+}
+
+export function getQtyRuleType(rule: QtyDiscountRule): QtyDiscountType {
+  if (rule.discountType === 'fixed' || rule.discountType === 'bonus' || rule.discountType === 'info') {
+    return rule.discountType;
+  }
+  return 'percent';
 }
 
 export function qtyRuleMatches(rule: QtyDiscountRule, line: { productId: string; categoryId?: string; brand?: string }): boolean {
+  if (rule.scope === 'all') return true;
   const ids = rule.targetIds || [];
   if (rule.scope === 'category') return Boolean(line.categoryId && ids.includes(line.categoryId));
   if (rule.scope === 'product') return ids.includes(line.productId);
@@ -429,50 +525,245 @@ export function qtyRuleMatches(rule: QtyDiscountRule, line: { productId: string;
   return Boolean(b) && ids.some((t) => String(t).trim().toLowerCase() === b);
 }
 
-export function isQtyRuleActive(rule: QtyDiscountRule, today: string = new Date().toISOString().slice(0, 10)): boolean {
-  if (!rule.active || !(rule.percent > 0) || !(rule.minQty > 0)) return false;
-  if (rule.startDate && today < rule.startDate) return false;
-  if (rule.endDate && today > rule.endDate) return false;
-  return true;
+/** Chegarani o'qiladigan ko'rinishda: «4 korobka», «400 000 so'm» */
+export function formatQtyThreshold(rule: Pick<QtyDiscountRule, 'basis' | 'minQty' | 'unitLabel'>, value?: number): string {
+  const v = value === undefined ? rule.minQty : value;
+  if (rule.basis === 'amount') return `${formatUzs(v)} so'm`;
+  const rounded = Math.round((Number(v) || 0) * 100) / 100;
+  return `${rounded} ${rule.unitLabel || 'dona'}`;
 }
 
-/** Savat bo'yicha chegirmani hisoblaydi. Har bir qatorga eng katta mos foiz qo'llanadi (chegirmalar qo'shilib ketmaydi). */
+/** Kartochkadagi asosiy katta yozuv: «-3%», «-50 000», «10+1», «AKSIYA» */
+export function formatQtyRuleHeadline(rule: QtyDiscountRule): string {
+  const t = getQtyRuleType(rule);
+  if (t === 'fixed') return `−${formatUzs(rule.discountValue || 0)}`;
+  if (t === 'bonus') {
+    const bonus = Math.round((rule.discountValue || 1) * 100) / 100;
+    if (rule.basis !== 'amount' && rule.minQty > 0 && rule.minQty <= 999) {
+      return `${Math.round(rule.minQty)}+${bonus}`;
+    }
+    return `+${bonus} bonus`;
+  }
+  if (t === 'info') return 'AKSIYA';
+  return `−${Math.round((rule.percent || 0) * 100) / 100}%`;
+}
+
+/** Qisqa shart matni: «20 kg va undan ko'p olsangiz» */
+export function formatQtyCondition(rule: QtyDiscountRule, scopeNoun?: string): string {
+  if (rule.description && rule.description.trim()) return rule.description.trim();
+  const t = getQtyRuleType(rule);
+  if (t === 'info') return rule.title;
+  const threshold = formatQtyThreshold(rule);
+  const noun = scopeNoun ? ` ${scopeNoun}` : '';
+  if (t === 'bonus') {
+    const bonus = Math.round((rule.discountValue || 1) * 100) / 100;
+    const gift = rule.bonusProductName ? rule.bonusProductName : rule.unitLabel || 'dona';
+    return `${threshold}${noun} olsangiz +${bonus} ${gift} sovg'a`;
+  }
+  if (t === 'fixed') {
+    return `${threshold}${noun} va undan ko'p olsangiz −${formatUzs(rule.discountValue || 0)} so'm`;
+  }
+  return `${threshold}${noun} va undan ko'p olsangiz`;
+}
+
+export function isQtyRuleActive(rule: QtyDiscountRule, today: string = new Date().toISOString().slice(0, 10)): boolean {
+  if (!rule.active) return false;
+  if (rule.startDate && today < rule.startDate) return false;
+  if (rule.endDate && today > rule.endDate) return false;
+  const t = getQtyRuleType(rule);
+  if (t === 'info') return Boolean(rule.title && rule.title.trim());
+  if (!(rule.minQty > 0)) return false;
+  if (t === 'fixed' || t === 'bonus') return (Number(rule.discountValue) || 0) > 0;
+  return (Number(rule.percent) || 0) > 0;
+}
+
+/** Savatda hali 0 bo'lganda shartni bajarsa taxminiy foydani hisoblaydi (so'mda). */
+export function estimateRuleSavingsForThreshold(
+  rule: QtyDiscountRule,
+  matchingProducts: Array<{ id?: string; price: number; discountPrice?: number }>,
+  allProducts?: Array<{ id?: string; price: number; discountPrice?: number }>
+): number {
+  const t = getQtyRuleType(rule);
+  if (t === 'info') return 0;
+  if (t === 'fixed') return Math.max(0, Math.round(Number(rule.discountValue) || 0));
+
+  const effectivePrices = matchingProducts
+    .map((p) => Number(p.discountPrice && p.discountPrice < p.price ? p.discountPrice : p.price) || 0)
+    .filter((v) => v > 0);
+  const minPrice = effectivePrices.length > 0 ? Math.min(...effectivePrices) : 0;
+
+  if (t === 'bonus') {
+    const bonusCount = Number(rule.discountValue) || 1;
+    const pool = allProducts && allProducts.length > 0 ? allProducts : matchingProducts;
+    const bonusProd = rule.bonusProductId ? pool.find((p) => p.id === rule.bonusProductId) : undefined;
+    const bonusPrice = bonusProd
+      ? Number(bonusProd.discountPrice && bonusProd.discountPrice < bonusProd.price ? bonusProd.discountPrice : bonusProd.price) || minPrice
+      : minPrice;
+    return Math.max(0, Math.round(bonusCount * bonusPrice));
+  }
+
+  if (rule.basis === 'amount') {
+    return Math.max(0, Math.round((rule.minQty * rule.percent) / 100));
+  }
+  return Math.max(0, Math.round((rule.minQty * minPrice * rule.percent) / 100));
+}
+
+/** Savat bo'yicha chegirmani hisoblaydi. Har bir qatorga eng katta mos foiz qo'llanadi (foizlar qo'shilib ketmaydi). */
 export function calcQtyDiscounts(rules: QtyDiscountRule[], lines: QtyDiscountLine[], today?: string): QtyDiscountResult {
-  const active = (rules || []).filter((r) => isQtyRuleActive(r, today));
-  const qtyByRule = new Map<string, number>();
+  const active = (rules || []).filter((r) => isQtyRuleActive(r, today) && getQtyRuleType(r) !== 'info');
+  const statsByRule = new Map<
+    string,
+    { qty: number; currentTotal: number; currentUnits: number; matchingProductIds: string[] }
+  >();
+
   active.forEach((r) => {
-    qtyByRule.set(r.id, lines.filter((l) => qtyRuleMatches(r, l)).reduce((s, l) => s + (Number(l.quantity) || 0), 0));
+    const byAmount = r.basis === 'amount';
+    const matched = lines.filter((l) => qtyRuleMatches(r, l));
+    const currentTotal = matched.reduce((s, l) => s + (Number(l.lineTotal) || 0), 0);
+    const currentUnits = matched.reduce((s, l) => s + (Number(l.quantity) || 0), 0);
+    const qty = byAmount ? currentTotal : currentUnits;
+    const matchingProductIds = Array.from(new Set(matched.map((l) => l.productId)));
+    statsByRule.set(r.id, { qty, currentTotal, currentUnits, matchingProductIds });
   });
-  const eligible = active.filter((r) => (qtyByRule.get(r.id) || 0) >= r.minQty);
+
+  const eligible = active.filter((r) => (statsByRule.get(r.id)?.qty || 0) >= r.minQty);
   const amountByRule = new Map<string, number>();
-  lines.forEach((l) => {
+  const linePercentByProductId: Record<string, number> = {};
+  const lineDiscountedTotals = lines.map((l) => Number(l.lineTotal) || 0);
+
+  // 1. Foizli chegirmalar — har bir qatorga eng katta mos foiz
+  const eligiblePercent = eligible.filter((r) => getQtyRuleType(r) === 'percent');
+  lines.forEach((l, idx) => {
     let best: QtyDiscountRule | null = null;
-    eligible.forEach((r) => {
+    eligiblePercent.forEach((r) => {
       if (qtyRuleMatches(r, l) && (!best || r.percent > best.percent)) best = r;
     });
     if (best) {
       const b = best as QtyDiscountRule;
-      amountByRule.set(b.id, (amountByRule.get(b.id) || 0) + ((Number(l.lineTotal) || 0) * b.percent) / 100);
+      const disc = ((Number(l.lineTotal) || 0) * b.percent) / 100;
+      amountByRule.set(b.id, (amountByRule.get(b.id) || 0) + disc);
+      lineDiscountedTotals[idx] = Math.max(0, lineDiscountedTotals[idx] - disc);
+      linePercentByProductId[l.productId] = Math.max(linePercentByProductId[l.productId] || 0, b.percent);
     }
   });
-  const applied = eligible
-    .filter((r) => (amountByRule.get(r.id) || 0) > 0)
-    .map((r) => ({
-      ruleId: r.id,
-      title: r.title,
-      percent: r.percent,
-      qty: qtyByRule.get(r.id) || 0,
-      unitLabel: r.unitLabel,
-      amount: Math.round(amountByRule.get(r.id) || 0),
-    }));
-  const pending = active
+
+  // 2. Qat'iy summali (fixed) chegirmalar — jami summadan oshmasdan
+  const eligibleFixed = eligible
+    .filter((r) => getQtyRuleType(r) === 'fixed')
+    .sort((a, b) => (b.discountValue || 0) - (a.discountValue || 0));
+  eligibleFixed.forEach((r) => {
+    const remainingMatching = lines.reduce(
+      (s, l, idx) => (qtyRuleMatches(r, l) ? s + lineDiscountedTotals[idx] : s),
+      0
+    );
+    const disc = Math.min(remainingMatching, Math.max(0, Number(r.discountValue) || 0));
+    if (disc > 0 && remainingMatching > 0) {
+      amountByRule.set(r.id, (amountByRule.get(r.id) || 0) + disc);
+      const ratio = disc / remainingMatching;
+      lines.forEach((l, idx) => {
+        if (qtyRuleMatches(r, l)) {
+          lineDiscountedTotals[idx] = Math.max(0, lineDiscountedTotals[idx] * (1 - ratio));
+        }
+      });
+    }
+  });
+
+  const applied: QtyDiscountApplied[] = [];
+  eligible.forEach((r) => {
+    const t = getQtyRuleType(r) as 'percent' | 'fixed' | 'bonus';
+    const st = statsByRule.get(r.id);
+    if (!st) return;
+    if (t === 'bonus') {
+      const mult = r.minQty > 0 ? Math.floor(st.qty / r.minQty) : 0;
+      const bonusQty = Math.min(1000, Math.round(mult * (Number(r.discountValue) || 1) * 100) / 100);
+      if (bonusQty > 0) {
+        applied.push({
+          ruleId: r.id,
+          title: r.title,
+          badgeLabel: r.badgeLabel,
+          percent: 0,
+          discountType: 'bonus',
+          discountValue: r.discountValue,
+          bonusQty,
+          bonusProductId: r.bonusProductId,
+          bonusProductName: r.bonusProductName,
+          basis: r.basis === 'amount' ? 'amount' : 'qty',
+          qty: Math.round(st.qty * 100) / 100,
+          minQty: r.minQty,
+          unitLabel: r.unitLabel,
+          amount: 0,
+          matchingProductIds: st.matchingProductIds,
+        });
+      }
+      return;
+    }
+    const amt = Math.round(amountByRule.get(r.id) || 0);
+    if (amt > 0) {
+      applied.push({
+        ruleId: r.id,
+        title: r.title,
+        badgeLabel: r.badgeLabel,
+        percent: t === 'percent' ? r.percent : 0,
+        discountType: t,
+        discountValue: r.discountValue,
+        basis: r.basis === 'amount' ? 'amount' : 'qty',
+        qty: Math.round(st.qty * 100) / 100,
+        minQty: r.minQty,
+        unitLabel: r.unitLabel,
+        amount: amt,
+        matchingProductIds: st.matchingProductIds,
+      });
+    }
+  });
+
+  const pending: QtyDiscountPending[] = active
     .filter((r) => {
-      const q = qtyByRule.get(r.id) || 0;
-      return q > 0 && q < r.minQty;
+      const st = statsByRule.get(r.id);
+      return st && st.qty > 0 && st.qty < r.minQty;
     })
     .map((r) => {
-      const q = qtyByRule.get(r.id) || 0;
-      return { ruleId: r.id, title: r.title, percent: r.percent, qty: q, minQty: r.minQty, missing: Math.round((r.minQty - q) * 100) / 100, unitLabel: r.unitLabel };
-    });
-  return { total: applied.reduce((s, a) => s + a.amount, 0), applied, pending };
+      const st = statsByRule.get(r.id)!;
+      const t = getQtyRuleType(r) as 'percent' | 'fixed' | 'bonus';
+      const basis: 'qty' | 'amount' = r.basis === 'amount' ? 'amount' : 'qty';
+      const missing = Math.round((r.minQty - st.qty) * 100) / 100;
+      const referenceUnitPrice = st.currentUnits > 0 ? st.currentTotal / st.currentUnits : 0;
+      let estimatedSavings = 0;
+      if (t === 'fixed') {
+        estimatedSavings = Math.round(Number(r.discountValue) || 0);
+      } else if (t === 'bonus') {
+        estimatedSavings = Math.round((Number(r.discountValue) || 1) * referenceUnitPrice);
+      } else if (basis === 'amount') {
+        estimatedSavings = Math.round((r.minQty * r.percent) / 100);
+      } else {
+        estimatedSavings = Math.round(((st.currentTotal + missing * referenceUnitPrice) * r.percent) / 100);
+      }
+      return {
+        ruleId: r.id,
+        title: r.title,
+        badgeLabel: r.badgeLabel,
+        percent: t === 'percent' ? r.percent : 0,
+        discountType: t,
+        discountValue: r.discountValue,
+        bonusQty: t === 'bonus' ? Number(r.discountValue) || 1 : undefined,
+        bonusProductName: r.bonusProductName,
+        qty: Math.round(st.qty * 100) / 100,
+        minQty: r.minQty,
+        missing,
+        unitLabel: r.unitLabel,
+        basis,
+        currentTotal: Math.round(st.currentTotal),
+        referenceUnitPrice: Math.round(referenceUnitPrice),
+        estimatedSavings: Math.max(0, estimatedSavings),
+        progressPercent: Math.max(1, Math.min(99, Math.round((st.qty / r.minQty) * 100))),
+        matchingProductIds: st.matchingProductIds,
+      };
+    })
+    .sort((a, b) => b.progressPercent - a.progressPercent || b.estimatedSavings - a.estimatedSavings);
+
+  return {
+    total: applied.reduce((s, a) => s + a.amount, 0),
+    applied,
+    pending,
+    linePercentByProductId,
+  };
 }

@@ -539,6 +539,21 @@ export async function syncSalesDocPhotos(): Promise<{
   return res.json();
 }
 
+export async function syncSalesDocDiscounts(): Promise<{
+  success: boolean;
+  error?: string;
+  count?: number;
+  bonusesCount?: number;
+  note?: string;
+  rules?: QtyDiscountRule[];
+  config: SalesDocConfigStatus;
+}> {
+  const res = await apiFetch('/api/salesdoc/sync-discounts', {
+    method: 'POST',
+  });
+  return res.json();
+}
+
 export async function fetchSalesForecast(): Promise<any> {
   const res = await apiFetch('/api/ai/sales-forecast', {
     method: 'POST',
