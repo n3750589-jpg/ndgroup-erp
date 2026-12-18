@@ -911,6 +911,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
       setCartNotice(`"${product.nameUz}" mahsuloti omborda qolmagan.`);
       return;
     }
+    if (!(Number(product.price) > 0)) {
+      setCartNotice(`"${product.nameUz}" mahsulotining sotuv narxi yangilanmoqda.`);
+      return;
+    }
     setCartNotice(null);
 
     const selSize = size || (product.sizes && product.sizes.length > 0 ? product.sizes[0] : undefined);
@@ -2205,15 +2209,23 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
 
                           <div className="mt-auto pt-2 border-t border-neutral-100">
                             <div className="mb-2 leading-tight">
-                              {effectiveUnitPrice(p) < Number(p.price) && (
-                                <div className="text-[10.5px] text-neutral-400 line-through font-semibold tabular-nums">
-                                  {formatUzs(p.price)} so&apos;m
+                              {!(Number(p.price) > 0) ? (
+                                <div className="text-xs font-extrabold text-amber-700 leading-tight py-1">
+                                  Narx yangilanmoqda
                                 </div>
+                              ) : (
+                                <>
+                                  {effectiveUnitPrice(p) < Number(p.price) && (
+                                    <div className="text-[10.5px] text-neutral-400 line-through font-semibold tabular-nums">
+                                      {formatUzs(p.price)} so&apos;m
+                                    </div>
+                                  )}
+                                  <div className="text-[13.5px] min-[375px]:text-[15px] font-extrabold text-neutral-950 tabular-nums whitespace-nowrap truncate">
+                                    {formatUzs(effectiveUnitPrice(p))} <span className="text-[10.5px] min-[375px]:text-[11px] font-bold">so&apos;m</span>
+                                  </div>
+                                  <div className="text-[10px] text-neutral-500 font-medium">1 {p.unit || 'dona'} uchun</div>
+                                </>
                               )}
-                              <div className="text-[13.5px] min-[375px]:text-[15px] font-extrabold text-neutral-950 tabular-nums whitespace-nowrap truncate">
-                                {formatUzs(effectiveUnitPrice(p))} <span className="text-[10.5px] min-[375px]:text-[11px] font-bold">so&apos;m</span>
-                              </div>
-                              <div className="text-[10px] text-neutral-500 font-medium">1 {p.unit || 'dona'} uchun</div>
                             </div>
 
                             {isOutOfStock ? (
@@ -2222,6 +2234,13 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                                 className="w-full min-h-[40px] bg-neutral-100 text-neutral-500 font-bold py-2 rounded-xl text-xs flex items-center justify-center cursor-not-allowed border border-neutral-200"
                               >
                                 Tugagan (0 {p.unit || 'dona'})
+                              </button>
+                            ) : !(Number(p.price) > 0) ? (
+                              <button
+                                disabled
+                                className="w-full min-h-[40px] bg-amber-50 text-amber-700 font-bold py-2 rounded-xl text-xs flex items-center justify-center cursor-not-allowed border border-amber-200"
+                              >
+                                Narx kutilmoqda
                               </button>
                             ) : qtyInCart === 0 ? (
                               <motion.button
@@ -3569,13 +3588,19 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
                     {selectedProductModal.nameUz}
                   </h3>
                   <div className="flex items-baseline gap-2 mt-1">
-                    <div className="text-base font-extrabold text-neutral-950 font-mono tabular-nums">
-                      {formatUzs(effectiveUnitPrice(selectedProductModal))} so&apos;m
-                    </div>
-                    {effectiveUnitPrice(selectedProductModal) < Number(selectedProductModal.price) && (
-                      <span className="text-xs text-neutral-400 line-through font-semibold tabular-nums">
-                        {formatUzs(selectedProductModal.price)} so&apos;m
-                      </span>
+                    {!(Number(selectedProductModal.price) > 0) ? (
+                      <div className="text-sm font-extrabold text-amber-700">Narx yangilanmoqda</div>
+                    ) : (
+                      <>
+                        <div className="text-base font-extrabold text-neutral-950 font-mono tabular-nums">
+                          {formatUzs(effectiveUnitPrice(selectedProductModal))} so&apos;m
+                        </div>
+                        {effectiveUnitPrice(selectedProductModal) < Number(selectedProductModal.price) && (
+                          <span className="text-xs text-neutral-400 line-through font-semibold tabular-nums">
+                            {formatUzs(selectedProductModal.price)} so&apos;m
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
@@ -3666,19 +3691,19 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
 
               <motion.button
                 whileTap={{ scale: 0.98 }}
-                disabled={!isProductInStock(selectedProductModal, selectedBranch?.id)}
+                disabled={!isProductInStock(selectedProductModal, selectedBranch?.id) || !(Number(selectedProductModal.price) > 0)}
                 onClick={() => {
                   addToCart(selectedProductModal, modalSize, modalColor);
                   setSelectedProductModal(null);
                 }}
                 className={`w-full min-h-[48px] py-3 rounded-2xl font-extrabold text-xs shadow-md flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                  !isProductInStock(selectedProductModal, selectedBranch?.id)
+                  !isProductInStock(selectedProductModal, selectedBranch?.id) || !(Number(selectedProductModal.price) > 0)
                     ? 'bg-neutral-200 text-neutral-400 cursor-not-allowed border border-neutral-300'
                     : 'bg-[#C8102E] hover:bg-[#A50D26] text-white shadow-[#C8102E]/20'
                 }`}
               >
                 <Plus className="w-4 h-4" />
-                <span>Savatga Qo&apos;shish</span>
+                <span>{!(Number(selectedProductModal.price) > 0) ? 'Narx yangilanmoqda' : "Savatga Qo'shish"}</span>
               </motion.button>
             </motion.div>
           </motion.div>

@@ -403,6 +403,7 @@ function buildStateSnapshotEntries(): Array<[string, any]> {
         warehouseName: salesDocState.warehouseName,
         filials: salesDocState.filials,
         lastSyncAt: salesDocState.lastSyncAt,
+        lastSyncError: salesDocState.lastSyncError,
         lastPhotoSyncError: salesDocState.lastPhotoSyncError,
         lastDiscountSyncAt: salesDocState.lastDiscountSyncAt,
         lastDiscountSyncNote: salesDocState.lastDiscountSyncNote,
@@ -493,6 +494,136 @@ async function readSdPhotoFromTurso(imageID: string): Promise<{ buffer: Buffer; 
   }
 }
 
+const PURCHASE_PRICE_NAME_RE =
+  /келиш|приход|закуп|себестоим|кирим|таннарх|kelish|prixod|kirim|tannarx|zakup|purchase|cost\s*price|incoming/i;
+const PREFERRED_SALE_NAME_RE = /асосий|основн|asosiy|main|base|default/i;
+
+function isPurchasePriceType(
+  pt:
+    | {
+        type?: string;
+        name?: string;
+        nameUz?: string;
+        description?: string;
+        code?: string;
+        SD_id?: string | number;
+        salesDocId?: string;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!pt) return false;
+  const t = String(pt.type || '').trim().toLowerCase();
+  if (t === 'purchase' || t === 'cost' || t === 'buy' || t === 'incoming') return true;
+  if (t === 'sale' || t === 'sell' || t === 'retail' || t === 'wholesale') {
+    return PURCHASE_PRICE_NAME_RE.test(String(pt.name || pt.nameUz || ''));
+  }
+  return PURCHASE_PRICE_NAME_RE.test(`${pt.name || ''} ${pt.nameUz || ''} ${pt.description || ''}`);
+}
+
+function getPurchasePriceKeySet(
+  sdPriceTypes: Array<{ SD_id: string; name?: string; type?: string }> = salesDocState.availablePriceTypes,
+  erpPriceTypes: PriceType[] = priceTypes
+): Set<string> {
+  const keys = new Set<string>();
+  for (const pt of sdPriceTypes || []) {
+    if (isPurchasePriceType(pt) && pt.SD_id !== undefined && pt.SD_id !== null && String(pt.SD_id) !== '') {
+      keys.add(`sd_${String(pt.SD_id)}`);
+    }
+  }
+  for (const pt of erpPriceTypes || []) {
+    if (isPurchasePriceType(pt)) {
+      if (pt.code) keys.add(String(pt.code));
+      if (pt.salesDocId) keys.add(`sd_${String(pt.salesDocId)}`);
+    }
+  }
+  return keys;
+}
+
+function pickPreferredSalePriceType<T extends { SD_id: string | number; name?: string; type?: string }>(
+  list: T[],
+  requestedId?: string
+): T | undefined {
+  const saleList = (list || []).filter((pt) => !isPurchasePriceType(pt));
+  if (saleList.length === 0) return undefined;
+  const req = String(requestedId || '').trim();
+  if (req) {
+    const exact = saleList.find((pt) => String(pt.SD_id) === req);
+    if (exact) return exact;
+  }
+  return (
+    saleList.find(
+      (pt) => String(pt.type || '').toLowerCase() === 'sale' && PREFERRED_SALE_NAME_RE.test(String(pt.name || ''))
+    ) ||
+    saleList.find((pt) => String(pt.type || '').toLowerCase() === 'sale') ||
+    saleList.find((pt) => PREFERRED_SALE_NAME_RE.test(String(pt.name || ''))) ||
+    saleList[0]
+  );
+}
+
+function sanitizeLoadedCatalogPrices() {
+  if (salesDocState.availablePriceTypes.length > 0) {
+    const picked = pickPreferredSalePriceType(salesDocState.availablePriceTypes, salesDocState.priceTypeId);
+    if (picked) {
+      salesDocState.priceTypeId = String(picked.SD_id);
+      salesDocState.priceTypeName = picked.name || salesDocState.priceTypeName;
+    } else {
+      salesDocState.priceTypeId = '';
+      salesDocState.priceTypeName = '';
+    }
+  }
+
+  const purchaseKeys = getPurchasePriceKeySet();
+  const currentDefaultPt = priceTypes.find((pt) => pt.isDefaultClientPrice);
+  if (currentDefaultPt && isPurchasePriceType(currentDefaultPt)) {
+    currentDefaultPt.isDefaultClientPrice = false;
+    const fallbackPt =
+      priceTypes.find(
+        (pt) =>
+          !isPurchasePriceType(pt) &&
+          salesDocState.priceTypeId &&
+          (pt.salesDocId === salesDocState.priceTypeId || pt.code === `sd_${salesDocState.priceTypeId}`)
+      ) || priceTypes.find((pt) => !isPurchasePriceType(pt));
+    if (fallbackPt) fallbackPt.isDefaultClientPrice = true;
+  }
+
+  const activeDefaultPt = priceTypes.find((pt) => pt.isDefaultClientPrice && !isPurchasePriceType(pt));
+  const defaultClientKey =
+    salesDocState.priceTypeId && !purchaseKeys.has(`sd_${salesDocState.priceTypeId}`)
+      ? `sd_${salesDocState.priceTypeId}`
+      : activeDefaultPt?.code || '';
+
+  if (!defaultClientKey && purchaseKeys.size === 0) return;
+
+  const purchaseKeyArr = Array.from(purchaseKeys);
+  let sanitizedPollutedCount = 0;
+
+  for (const p of products) {
+    const pricesObj = p.prices && typeof p.prices === 'object' ? p.prices : {};
+    const defaultVal = defaultClientKey ? Number(pricesObj[defaultClientKey]) : NaN;
+    const cur = Number(p.price) || 0;
+    const curMatchesPurchaseKey = cur > 0 && purchaseKeyArr.some((pk) => Number(pricesObj[pk]) === cur);
+    const curMatchesSdCost = cur > 0 && Boolean(p.salesDocId) && Number(p.costPrice) > 0 && Number(p.costPrice) === cur;
+
+    if (Number.isFinite(defaultVal) && defaultVal > 0) {
+      if (cur !== defaultVal && (cur <= 0 || curMatchesPurchaseKey || curMatchesSdCost)) {
+        p.price = defaultVal;
+      }
+    } else if (curMatchesPurchaseKey || curMatchesSdCost) {
+      p.price = 0;
+      if (p.discountPrice !== undefined && Number(p.discountPrice) > 0) {
+        delete (p as any).discountPrice;
+      }
+      sanitizedPollutedCount++;
+    }
+  }
+
+  if (sanitizedPollutedCount > 0) {
+    const label = salesDocState.priceTypeName || activeDefaultPt?.nameUz || salesDocState.priceTypeId || 'Asosiy sotuv narxi';
+    salesDocState.lastSyncError = `Oxirgi sinxronizatsiyada «${label}» yuklanmagani sababli ${sanitizedPollutedCount} ta mahsulotda kirim (prixod) narxi ko'rsatilishi bloklandi. Sotuv narxlarini tiklash uchun SalesDoctor bilan ulanib qayta sinxronlang.`;
+  }
+}
+
 function applySavedSnapshot(parsed: Record<string, any>) {
   if (Array.isArray(parsed.branches)) branches = parsed.branches;
   if (Array.isArray(parsed.categories)) categories = parsed.categories;
@@ -543,6 +674,9 @@ function applySavedSnapshot(parsed: Record<string, any>) {
     if (typeof parsed.salesDocMeta.warehouseName === 'string') salesDocState.warehouseName = parsed.salesDocMeta.warehouseName;
     if (Array.isArray(parsed.salesDocMeta.filials)) salesDocState.filials = parsed.salesDocMeta.filials;
     if (parsed.salesDocMeta.lastSyncAt) salesDocState.lastSyncAt = parsed.salesDocMeta.lastSyncAt;
+    if (parsed.salesDocMeta.lastSyncError !== undefined) {
+      salesDocState.lastSyncError = parsed.salesDocMeta.lastSyncError;
+    }
     if (parsed.salesDocMeta.lastPhotoSyncError !== undefined) {
       salesDocState.lastPhotoSyncError = parsed.salesDocMeta.lastPhotoSyncError;
     }
@@ -565,6 +699,7 @@ function applySavedSnapshot(parsed: Record<string, any>) {
       salesDocState.availableWarehouses = parsed.salesDocMeta.availableWarehouses;
     }
   }
+  sanitizeLoadedCatalogPrices();
   if (parsed.telegramMeta && typeof parsed.telegramMeta === 'object') {
     if (Array.isArray(parsed.telegramMeta.admins) && parsed.telegramMeta.admins.length > 0 && telegramAdmins.length === 0) {
       telegramAdmins = parsed.telegramMeta.admins;
@@ -687,6 +822,7 @@ function saveCatalogCache() {
         warehouseName: salesDocState.warehouseName,
         filials: salesDocState.filials,
         lastSyncAt: salesDocState.lastSyncAt,
+        lastSyncError: salesDocState.lastSyncError,
         lastPhotoSyncError: salesDocState.lastPhotoSyncError,
         lastDiscountSyncAt: salesDocState.lastDiscountSyncAt,
         lastDiscountSyncNote: salesDocState.lastDiscountSyncNote,
@@ -1182,28 +1318,66 @@ async function salesDocLogin(baseUrl: string, login: string, password: string): 
   };
 }
 
+let activeSalesDocLoginPromise: Promise<{ userId: string; token: string }> | null = null;
+let activeFullSalesDocSyncPromise: Promise<SalesDocConfigStatus> | null = null;
+
+async function ensureSalesDocAuth(staleToken?: string): Promise<{ userId: string; token: string }> {
+  if (!salesDocState.baseUrl || !salesDocState.login || !salesDocState.password) {
+    throw new Error('SalesDoctor ulanish ma‘lumotlari kiritilmagan.');
+  }
+  // Reuse token if another concurrent call already refreshed it past `staleToken`
+  if (salesDocState.token && (!staleToken || salesDocState.token !== staleToken)) {
+    return { userId: salesDocState.userId, token: salesDocState.token };
+  }
+  // Coalesce concurrent logins because SalesDoctor invalidates the previous token on each login
+  if (activeSalesDocLoginPromise) {
+    const existing = await activeSalesDocLoginPromise;
+    if (!staleToken || existing.token !== staleToken) {
+      return existing;
+    }
+  }
+  if (staleToken && salesDocState.token === staleToken) {
+    salesDocState.token = '';
+  }
+  const baseUrl = salesDocState.baseUrl;
+  const login = salesDocState.login;
+  const password = salesDocState.password;
+  const p = salesDocLogin(baseUrl, login, password)
+    .then((authRes) => {
+      if (salesDocState.baseUrl === baseUrl && salesDocState.login === login && salesDocState.password === password) {
+        salesDocState.userId = authRes.userId;
+        salesDocState.token = authRes.token;
+        salesDocState.connected = true;
+      }
+      return authRes;
+    })
+    .finally(() => {
+      if (activeSalesDocLoginPromise === p) {
+        activeSalesDocLoginPromise = null;
+      }
+    });
+  activeSalesDocLoginPromise = p;
+  return p;
+}
+
 async function salesDocCall(
   method: string,
   params?: Record<string, any>,
   data?: Record<string, any>,
-  retryOnAuth = true
+  retryOnAuth: boolean | number = 2
 ): Promise<any> {
   if (!salesDocState.baseUrl || !salesDocState.login || !salesDocState.password) {
     throw new Error('SalesDoctor ulanish ma‘lumotlari kiritilmagan.');
   }
 
-  if (!salesDocState.token) {
-    const authRes = await salesDocLogin(salesDocState.baseUrl, salesDocState.login, salesDocState.password);
-    salesDocState.userId = authRes.userId;
-    salesDocState.token = authRes.token;
-    salesDocState.connected = true;
-  }
+  const retriesLeft = typeof retryOnAuth === 'boolean' ? (retryOnAuth ? 1 : 0) : Math.max(0, retryOnAuth);
+  const { userId: usedUserId, token: usedToken } = await ensureSalesDocAuth();
 
   const payload: Record<string, any> = {
     method,
     auth: {
-      userId: salesDocState.userId,
-      token: salesDocState.token,
+      userId: usedUserId,
+      token: usedToken,
     },
   };
 
@@ -1220,9 +1394,10 @@ async function salesDocCall(
     body: JSON.stringify(payload),
   });
 
-  if (res.status === 401 && retryOnAuth) {
-    salesDocState.token = '';
-    return salesDocCall(method, params, data, false);
+  if (res.status === 401 && retriesLeft > 0) {
+    await new Promise((r) => setTimeout(r, 250));
+    await ensureSalesDocAuth(usedToken);
+    return salesDocCall(method, params, data, retriesLeft - 1);
   }
 
   if (!res.ok) {
@@ -1235,9 +1410,10 @@ async function salesDocCall(
       json?.error ?? json?.message,
       `SalesDoctor ${method} xatosi`
     );
-    if (retryOnAuth && /token|auth|login|unauthoriz/i.test(errMsg)) {
-      salesDocState.token = '';
-      return salesDocCall(method, params, data, false);
+    if (retriesLeft > 0 && /token|auth|login|unauthoriz|\b401\b/i.test(errMsg)) {
+      await new Promise((r) => setTimeout(r, 250));
+      await ensureSalesDocAuth(usedToken);
+      return salesDocCall(method, params, data, retriesLeft - 1);
     }
     throw new Error(errMsg);
   }
@@ -1465,13 +1641,10 @@ async function extractPhotoFromJsonResponse(json: any): Promise<{ buffer: Buffer
   return null;
 }
 
-async function ensureSalesDocSessionToken(): Promise<boolean> {
+async function ensureSalesDocSessionToken(staleToken?: string): Promise<boolean> {
   if (!salesDocState.baseUrl || !salesDocState.login || !salesDocState.password) return false;
-  if (salesDocState.token) return true;
   try {
-    const authRes = await salesDocLogin(salesDocState.baseUrl, salesDocState.login, salesDocState.password);
-    salesDocState.userId = authRes.userId;
-    salesDocState.token = authRes.token;
+    await ensureSalesDocAuth(staleToken);
     return true;
   } catch {
     return false;
@@ -1487,27 +1660,28 @@ async function trySalesDocRpcPhoto(
   if (!hasAuth) return null;
 
   const execCall = async () => {
+    const usedToken = salesDocState.token;
     const photoPayload: Record<string, any> = {
       method,
-      auth: { userId: salesDocState.userId, token: salesDocState.token },
+      auth: { userId: salesDocState.userId, token: usedToken },
       params,
     };
     if (salesDocState.filialId && salesDocState.filialId !== '0') {
       photoPayload.filial = { filial_id: salesDocState.filialId };
     }
-    return fetch(`${salesDocState.baseUrl}/api/v2`, {
+    const res = await fetch(`${salesDocState.baseUrl}/api/v2`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(10000),
       body: JSON.stringify(photoPayload),
     });
+    return { res, usedToken };
   };
 
-  let res = await execCall();
+  let { res, usedToken } = await execCall();
   if (res.status === 401) {
-    salesDocState.token = '';
-    if (await ensureSalesDocSessionToken()) {
-      res = await execCall();
+    if (await ensureSalesDocSessionToken(usedToken)) {
+      ({ res, usedToken } = await execCall());
     }
   }
   if (!res.ok) return null;
@@ -1525,9 +1699,8 @@ async function trySalesDocRpcPhoto(
       json?.status === false &&
       /token|auth|login|unauthoriz/i.test(formatSalesDocErrorMessage(json?.error ?? json?.message, ''))
     ) {
-      salesDocState.token = '';
-      if (await ensureSalesDocSessionToken()) {
-        res = await execCall();
+      if (await ensureSalesDocSessionToken(usedToken)) {
+        ({ res, usedToken } = await execCall());
         if (!res.ok) return null;
         json = await res.json().catch(() => null);
       }
@@ -2339,7 +2512,24 @@ async function syncSalesDocDiscounts(ctx?: {
 }
 
 async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
+  if (activeFullSalesDocSyncPromise) {
+    return activeFullSalesDocSyncPromise;
+  }
+  const job = runFullSalesDocSyncInternal().finally(() => {
+    if (activeFullSalesDocSyncPromise === job) {
+      activeFullSalesDocSyncPromise = null;
+    }
+  });
+  activeFullSalesDocSyncPromise = job;
+  return job;
+}
+
+async function runFullSalesDocSyncInternal(): Promise<SalesDocConfigStatus> {
   try {
+    // Acquire a single verified session token before parallel reference calls
+    await ensureSalesDocAuth();
+    const prevPurchaseKeys = getPurchasePriceKeySet();
+
     // 1. References: Categories, Units, Brands, PriceTypes, Warehouses
     const [sdCategories, sdUnits, sdBrands, sdPriceTypes, sdWarehouses] = await Promise.all([
       salesDocPaginatedFetch('getProductCategory', 'productCategory').catch(() => []),
@@ -2403,27 +2593,25 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
       active: pt.active,
     }));
 
-    if (!salesDocState.priceTypeId || !activeSdPriceTypes.some((pt: any) => String(pt.SD_id) === salesDocState.priceTypeId)) {
-      const preferredSale =
-        activeSdPriceTypes.find((pt: any) => pt.type === 'sale') || activeSdPriceTypes[0];
-      if (preferredSale) {
-        salesDocState.priceTypeId = String(preferredSale.SD_id);
-        salesDocState.priceTypeName = preferredSale.name || '';
-      }
+    const preferredSale = pickPreferredSalePriceType(activeSdPriceTypes, salesDocState.priceTypeId);
+    if (preferredSale) {
+      salesDocState.priceTypeId = String(preferredSale.SD_id);
+      salesDocState.priceTypeName = preferredSale.name || '';
     } else {
-      const selectedPt = activeSdPriceTypes.find((pt: any) => String(pt.SD_id) === salesDocState.priceTypeId);
-      salesDocState.priceTypeName = selectedPt?.name || salesDocState.priceTypeName;
+      salesDocState.priceTypeId = '';
+      salesDocState.priceTypeName = '';
     }
 
     const mappedPriceTypes: PriceType[] = activeSdPriceTypes.map((pt: any) => {
       const sdId = String(pt.SD_id);
+      const isPurchase = isPurchasePriceType(pt);
       return {
         id: `sd_pt_${sdId}`,
         nameUz: pt.name || `Narx ${sdId}`,
         code: `sd_${sdId}`,
         defaultMarkupPercent: 0,
-        isDefaultClientPrice: sdId === salesDocState.priceTypeId,
-        description: pt.type === 'purchase' ? 'Kirim / Tannarx (SalesDoctor)' : 'Sotuv narxi (SalesDoctor)',
+        isDefaultClientPrice: !isPurchase && sdId === salesDocState.priceTypeId,
+        description: isPurchase ? 'Kirim / Tannarx (SalesDoctor)' : 'Sotuv narxi (SalesDoctor)',
         salesDocId: sdId,
         salesDocCode1C: pt.code_1C ? String(pt.code_1C) : undefined,
       };
@@ -2464,43 +2652,136 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
     // 2. Products
     const sdProducts = await salesDocPaginatedFetch('getProduct', 'product');
 
-    // 3. Prices per active priceType (real SalesDoctor getPrice calls)
+    // 3. Prices per active priceType (real SalesDoctor getPrice calls; selected sale price type fetched first)
     const pricesByProductSdId = new Map<string, Record<string, number>>();
     const pricesByProductCode1C = new Map<string, Record<string, number>>();
     const discountPriceByProductSdId = new Map<string, number>();
+    const fetchedPriceTypeKeys = new Set<string>();
+    const failedPriceTypes: Array<{ id: string; name: string; reason: string }> = [];
 
-    for (const pt of activeSdPriceTypes) {
+    const extractPriceEntries = (priceJson: any): any[] => {
+      const r = priceJson?.result;
+      if (Array.isArray(r)) return r;
+      if (r && Array.isArray(r.price)) return r.price;
+      if (r && Array.isArray(r.prices)) return r.prices;
+      if (r && typeof r === 'object') {
+        const firstArr = Object.values(r).find((v) => Array.isArray(v));
+        if (Array.isArray(firstArr)) return firstArr;
+      }
+      return [];
+    };
+
+    const fetchPricesForSelector = async (selector: Record<string, string>): Promise<any[]> => {
+      const firstJson = await salesDocCall('getPrice', { priceType: selector }, undefined, 2);
+      const collected = [...extractPriceEntries(firstJson)];
+      const total = Number(firstJson?.pagination?.total || 0);
+      const pageLimit = Number(firstJson?.pagination?.limit || 500);
+      if (total > collected.length && collected.length > 0 && pageLimit > 0) {
+        let page = 2;
+        while (page <= 50 && collected.length < total) {
+          const nextJson = await salesDocCall('getPrice', { priceType: selector, limit: pageLimit, page }, undefined, 2);
+          const nextItems = extractPriceEntries(nextJson);
+          if (nextItems.length === 0) break;
+          collected.push(...nextItems);
+          page += 1;
+        }
+      }
+      return collected;
+    };
+
+    const orderedPriceTypes = [...activeSdPriceTypes].sort((a: any, b: any) => {
+      const aSelected = String(a.SD_id) === salesDocState.priceTypeId ? 0 : 1;
+      const bSelected = String(b.SD_id) === salesDocState.priceTypeId ? 0 : 1;
+      if (aSelected !== bSelected) return aSelected - bSelected;
+      const aPurch = isPurchasePriceType(a) ? 1 : 0;
+      const bPurch = isPurchasePriceType(b) ? 1 : 0;
+      return aPurch - bPurch;
+    });
+
+    const activeSdProductCount = sdProducts.filter((p: any) => p.active !== 'N').length;
+
+    for (const pt of orderedPriceTypes) {
       const ptSdId = String(pt.SD_id);
+      const ptKey = `sd_${ptSdId}`;
+      const ptName = String(pt.name || ptSdId);
+      const isSelectedSale = ptSdId === salesDocState.priceTypeId && !isPurchasePriceType(pt);
       try {
-        const priceJson = await salesDocCall('getPrice', { priceType: { SD_id: ptSdId } });
-        const rawList: any[] = Array.isArray(priceJson?.result)
-          ? priceJson.result
-          : Array.isArray(priceJson?.result?.price)
-          ? priceJson.result.price
-          : [];
+        let rawList: any[] = [];
+        let lastErr: any = null;
+        try {
+          rawList = await fetchPricesForSelector({ SD_id: ptSdId });
+        } catch (err) {
+          lastErr = err;
+        }
 
+        // Extra retry with forced fresh token & alternate identifiers for the primary sale price type
+        if (isSelectedSale && (lastErr || (rawList.length === 0 && activeSdProductCount > 0))) {
+          await new Promise((r) => setTimeout(r, 400));
+          try {
+            await ensureSalesDocAuth(salesDocState.token || undefined);
+            rawList = await fetchPricesForSelector({ SD_id: ptSdId });
+            lastErr = null;
+          } catch (err) {
+            lastErr = err;
+          }
+          if ((lastErr || rawList.length === 0) && pt.CS_id && String(pt.CS_id) !== ptSdId) {
+            try {
+              const alt = await fetchPricesForSelector({ CS_id: String(pt.CS_id) });
+              if (alt.length > 0) {
+                rawList = alt;
+                lastErr = null;
+              }
+            } catch (err) {
+              if (!lastErr) lastErr = err;
+            }
+          }
+          if ((lastErr || rawList.length === 0) && pt.code_1C) {
+            try {
+              const alt = await fetchPricesForSelector({ code_1C: String(pt.code_1C) });
+              if (alt.length > 0) {
+                rawList = alt;
+                lastErr = null;
+              }
+            } catch (err) {
+              if (!lastErr) lastErr = err;
+            }
+          }
+        }
+
+        if (lastErr) {
+          throw lastErr;
+        }
+
+        // Treat an unexpectedly empty response on a sale price type as failed so cached prices aren't wiped
+        if (rawList.length === 0 && activeSdProductCount > 0 && !isPurchasePriceType(pt)) {
+          failedPriceTypes.push({ id: ptSdId, name: ptName, reason: "bo'sh ro'yxat qaytdi" });
+          console.warn(`SalesDoctor getPrice warning for priceType ${ptSdId} (${ptName}): empty list`);
+          continue;
+        }
+
+        fetchedPriceTypeKeys.add(ptKey);
         rawList.forEach((entry: any) => {
           const prodSd = entry?.product?.SD_id ? String(entry.product.SD_id) : '';
           const prod1C = entry?.product?.code_1C ? String(entry.product.code_1C) : '';
-          const numericPrice = Number(entry?.price) || 0;
+          const parsedPrice = Number(entry?.price);
+          const numericPrice = Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0;
           const entryDiscountPrice = Number(entry?.discountPrice ?? entry?.discount_price ?? entry?.salePrice ?? 0);
           if (prodSd) {
             if (!pricesByProductSdId.has(prodSd)) pricesByProductSdId.set(prodSd, {});
-            pricesByProductSdId.get(prodSd)![`sd_${ptSdId}`] = numericPrice;
-            if (ptSdId === salesDocState.priceTypeId && entryDiscountPrice > 0 && entryDiscountPrice < numericPrice) {
+            pricesByProductSdId.get(prodSd)![ptKey] = numericPrice;
+            if (isSelectedSale && Number.isFinite(entryDiscountPrice) && entryDiscountPrice > 0 && entryDiscountPrice < numericPrice) {
               discountPriceByProductSdId.set(prodSd, entryDiscountPrice);
             }
           }
           if (prod1C) {
             if (!pricesByProductCode1C.has(prod1C)) pricesByProductCode1C.set(prod1C, {});
-            pricesByProductCode1C.get(prod1C)![`sd_${ptSdId}`] = numericPrice;
+            pricesByProductCode1C.get(prod1C)![ptKey] = numericPrice;
           }
         });
       } catch (priceErr: any) {
-        console.warn(
-          `SalesDoctor getPrice warning for priceType ${ptSdId}:`,
-          priceErr?.message || formatSalesDocErrorMessage(priceErr, 'unknown')
-        );
+        const reason = priceErr?.message || formatSalesDocErrorMessage(priceErr, 'unknown');
+        failedPriceTypes.push({ id: ptSdId, name: ptName, reason });
+        console.warn(`SalesDoctor getPrice warning for priceType ${ptSdId}:`, reason);
       }
     }
 
@@ -2608,15 +2889,24 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
     }
 
     // Build final real products list
-    const purchasePt = activeSdPriceTypes.find((pt: any) => pt.type === 'purchase');
+    const purchaseKeys = getPurchasePriceKeySet(activeSdPriceTypes, mappedPriceTypes);
+    for (const pk of prevPurchaseKeys) purchaseKeys.add(pk);
+    const purchasePt = activeSdPriceTypes.find((pt: any) => isPurchasePriceType(pt));
     const purchaseKey = purchasePt ? `sd_${purchasePt.SD_id}` : '';
-    const defaultClientKey = salesDocState.priceTypeId ? `sd_${salesDocState.priceTypeId}` : '';
+    const defaultClientKey =
+      salesDocState.priceTypeId && !purchaseKeys.has(`sd_${salesDocState.priceTypeId}`)
+        ? `sd_${salesDocState.priceTypeId}`
+        : '';
+    const defaultPriceTypeFailed = Boolean(defaultClientKey && !fetchedPriceTypeKeys.has(defaultClientKey));
 
     const existingCustomImagesById = new Map<string, string>();
     const existingHiddenProductIds = new Set<string>();
     const existingTopProductIds = new Set<string>();
     const existingPromoProductIds = new Set<string>();
     const existingDiscountPriceById = new Map<string, number>();
+    const existingPricesById = new Map<string, Record<string, number>>();
+    const existingSalePriceById = new Map<string, number>();
+    const existingCostPriceById = new Map<string, number>();
     for (const oldProd of products) {
       if (oldProd.image && oldProd.image.startsWith('data:image/')) {
         existingCustomImagesById.set(oldProd.id, oldProd.image);
@@ -2632,6 +2922,15 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
       }
       if (oldProd.discountPrice && oldProd.discountPrice > 0) {
         existingDiscountPriceById.set(oldProd.id, oldProd.discountPrice);
+      }
+      if (oldProd.prices && typeof oldProd.prices === 'object') {
+        existingPricesById.set(oldProd.id, { ...oldProd.prices });
+      }
+      if (Number.isFinite(Number(oldProd.price)) && Number(oldProd.price) > 0) {
+        existingSalePriceById.set(oldProd.id, Number(oldProd.price));
+      }
+      if (Number.isFinite(Number(oldProd.costPrice)) && Number(oldProd.costPrice) > 0) {
+        existingCostPriceById.set(oldProd.id, Number(oldProd.costPrice));
       }
     }
 
@@ -2650,15 +2949,62 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
           (p.brand?.SD_id && brandMap.get(`sd:${p.brand.SD_id}`)) ||
           (p.brand?.CS_id && brandMap.get(`cs:${p.brand.CS_id}`));
 
-        const prodPrices = {
+        const oldPrices = existingPricesById.get(prodId) || {};
+        const freshPrices: Record<string, number> = {
           ...(code1C ? pricesByProductCode1C.get(code1C) : {}),
           ...(pricesByProductSdId.get(sdId) || {}),
         };
+        const prodPrices: Record<string, number> = {};
+        // Preserve previously cached prices for any priceType that failed to fetch in this sync
+        for (const [k, v] of Object.entries(oldPrices)) {
+          if (!fetchedPriceTypeKeys.has(k) && Number.isFinite(Number(v)) && Number(v) > 0) {
+            prodPrices[k] = Number(v);
+          }
+        }
+        for (const [k, v] of Object.entries(freshPrices)) {
+          if (Number.isFinite(Number(v)) && Number(v) >= 0) {
+            prodPrices[k] = Number(v);
+          }
+        }
 
-        const salePrice =
-          (defaultClientKey && prodPrices[defaultClientKey] !== undefined ? prodPrices[defaultClientKey] : undefined) ??
-          Number(Object.values(prodPrices)[0] || 0);
-        const costPrice = (purchaseKey && prodPrices[purchaseKey]) || 0;
+        const matchesPurchasePrice = (val: number): boolean => {
+          if (!(val > 0)) return false;
+          for (const pk of purchaseKeys) {
+            const pv = Number(prodPrices[pk] ?? oldPrices[pk] ?? 0);
+            if (pv > 0 && pv === val) return true;
+          }
+          const oldCost = existingCostPriceById.get(prodId) || 0;
+          return oldCost > 0 && oldCost === val;
+        };
+
+        const freshDefault =
+          defaultClientKey && freshPrices[defaultClientKey] !== undefined ? Number(freshPrices[defaultClientKey]) : undefined;
+        const cachedDefault =
+          defaultClientKey && oldPrices[defaultClientKey] !== undefined ? Number(oldPrices[defaultClientKey]) : undefined;
+
+        let salePrice = 0;
+        if (freshDefault !== undefined && Number.isFinite(freshDefault) && freshDefault > 0) {
+          salePrice = freshDefault;
+        } else if (defaultPriceTypeFailed && cachedDefault !== undefined && Number.isFinite(cachedDefault) && cachedDefault > 0) {
+          salePrice = cachedDefault;
+        } else if (defaultPriceTypeFailed) {
+          const prevPrice = existingSalePriceById.get(prodId) || 0;
+          if (prevPrice > 0 && !matchesPurchasePrice(prevPrice)) {
+            salePrice = prevPrice;
+          }
+        }
+
+        let costPrice = 0;
+        if (purchaseKey && prodPrices[purchaseKey] !== undefined) {
+          costPrice = Number(prodPrices[purchaseKey]) || 0;
+        } else {
+          for (const pk of purchaseKeys) {
+            if (Number(prodPrices[pk]) > 0) {
+              costPrice = Number(prodPrices[pk]);
+              break;
+            }
+          }
+        }
 
         // Detect optional item-level discount from SalesDoctor getPrice/getProduct, else keep admin manual promo
         const sdDiscPrice =
@@ -2750,9 +3096,28 @@ async function runFullSalesDocSync(): Promise<SalesDocConfigStatus> {
       console.warn('SalesDoctor discount sync skipped:', discErr?.message || discErr);
     }
 
+    let priceSyncWarning: string | null = null;
+    const defaultPtFailedInfo = failedPriceTypes.find((f) => `sd_${f.id}` === defaultClientKey);
+    const missingSalePriceCount = mappedProducts.filter((p) => !(Number(p.price) > 0)).length;
+    const selectedPtLabel = salesDocState.priceTypeName || salesDocState.priceTypeId || 'Asosiy sotuv narxi';
+    if (!defaultClientKey) {
+      priceSyncWarning =
+        "SalesDoctor'da sotuv narxi turi topilmadi (faqat kirim/prixod narxlari bor). Kirim narxlari mijozlarga chiqarilmadi.";
+    } else if (defaultPtFailedInfo) {
+      priceSyncWarning =
+        missingSalePriceCount > 0
+          ? `«${selectedPtLabel}» sotuv narxini yuklab bo'lmadi (${defaultPtFailedInfo.reason}). Kirim (prixod) narxi qo'llanmadi; ${missingSalePriceCount} ta mahsulotda sotuv narxi yo'q — qayta sinxronlang.`
+          : `«${selectedPtLabel}» sotuv narxini yuklab bo'lmadi (${defaultPtFailedInfo.reason}). Avvalgi sotuv narxlari saqlab qolindi — qayta sinxronlang.`;
+    } else if (mappedProducts.length > 0 && missingSalePriceCount === mappedProducts.length) {
+      priceSyncWarning = `«${selectedPtLabel}» turi bo'yicha birorta ham sotuv narxi (> 0) kelmadi. SalesDoctor'da narx turini tekshirib qayta sinxronlang.`;
+    } else if (failedPriceTypes.length > 0) {
+      const failedNames = failedPriceTypes.map((f) => f.name || f.id).join(', ');
+      priceSyncWarning = `Qo'shimcha narx turi yuklanmadi (${failedNames}); avvalgi qiymatlari saqlab qolindi.`;
+    }
+
     salesDocState.connected = true;
     salesDocState.lastSyncAt = new Date().toISOString();
-    salesDocState.lastSyncError = null;
+    salesDocState.lastSyncError = priceSyncWarning;
     salesDocState.syncedCounts = {
       categories: activeCategories.length,
       products: mappedProducts.length,
@@ -3776,6 +4141,34 @@ app.get('/api/products', requireTelegramOrAdmin, (req, res) => {
     );
   }
 
+  if (!isAdmin) {
+    const purchaseKeys = getPurchasePriceKeySet();
+    const clientResult = result.map((p) => {
+      const safePrices: Record<string, number> = {};
+      if (p.prices && typeof p.prices === 'object') {
+        for (const [k, v] of Object.entries(p.prices)) {
+          if (!purchaseKeys.has(k)) {
+            safePrices[k] = v;
+          }
+        }
+      }
+      const { discountPrice, ...rest } = p;
+      const safePrice = Number(p.price) > 0 ? Number(p.price) : 0;
+      const safeDiscount =
+        discountPrice !== undefined && Number(discountPrice) > 0 && Number(discountPrice) < safePrice
+          ? Number(discountPrice)
+          : undefined;
+      return {
+        ...rest,
+        price: safePrice,
+        costPrice: 0,
+        prices: safePrices,
+        ...(safeDiscount !== undefined ? { discountPrice: safeDiscount } : {}),
+      };
+    });
+    return res.json(clientResult);
+  }
+
   res.json(result);
 });
 
@@ -4115,6 +4508,12 @@ app.post('/api/orders', requireTelegramOrAdmin, async (req, res) => {
         return res.status(400).json({
           error: 'OUT_OF_STOCK',
           message: `"${prod.nameUz}" mahsulotining ombordagi qoldig'i tugagan.`,
+        });
+      }
+      if (!(Number(prod.price) > 0)) {
+        return res.status(400).json({
+          error: 'PRICE_UNAVAILABLE',
+          message: `"${prod.nameUz}" mahsulotining sotuv narxi hali yangilanmagan.`,
         });
       }
     }
@@ -4938,7 +5337,13 @@ app.put('/api/price-types/:id', requireAdminAuth, (req, res) => {
   const { id } = req.params;
   const idx = priceTypes.findIndex((p) => p.id === id);
   if (idx === -1) return res.status(404).json({ error: 'Topilmadi' });
-  priceTypes[idx] = { ...priceTypes[idx], ...req.body, id };
+  const candidate = { ...priceTypes[idx], ...req.body, id };
+  if (req.body.isDefaultClientPrice && isPurchasePriceType(candidate)) {
+    return res.status(400).json({
+      error: "Kirim (prixod) narxini mijoz uchun asosiy sotuv narxi qilib belgilab bo'lmaydi.",
+    });
+  }
+  priceTypes[idx] = candidate;
   if (req.body.isDefaultClientPrice) {
     priceTypes.forEach((p) => {
       if (p.id !== id) p.isDefaultClientPrice = false;
@@ -5755,10 +6160,13 @@ app.post('/api/salesdoc/connect', requireAdminAuth, async (req, res) => {
         type: pt.type,
         active: pt.active,
       }));
-      if (!salesDocState.priceTypeId && activePt.length > 0) {
-        const pref = activePt.find((pt: any) => pt.type === 'sale') || activePt[0];
+      const pref = pickPreferredSalePriceType(activePt, salesDocState.priceTypeId);
+      if (pref) {
         salesDocState.priceTypeId = String(pref.SD_id);
         salesDocState.priceTypeName = pref.name || '';
+      } else {
+        salesDocState.priceTypeId = '';
+        salesDocState.priceTypeName = '';
       }
     } catch {
       salesDocState.availablePriceTypes = [];
@@ -5786,7 +6194,10 @@ app.post('/api/salesdoc/connect', requireAdminAuth, async (req, res) => {
     // Automatically synchronize catalog, prices & stock right after connecting
     let syncWarning: string | undefined;
     try {
-      await runFullSalesDocSync();
+      const syncStatus = await runFullSalesDocSync();
+      if (syncStatus.lastSyncError) {
+        syncWarning = syncStatus.lastSyncError;
+      }
     } catch (syncErr: any) {
       syncWarning = syncErr?.message || 'Katalog sinxronizatsiyasida ogohlantirish';
     }
@@ -5812,7 +6223,14 @@ app.post('/api/salesdoc/sync', requireAdminAuth, async (req, res) => {
         salesDocState.filials.find((f) => f.filial_id === salesDocState.filialId)?.name || '';
     }
     if (priceTypeId !== undefined) {
-      salesDocState.priceTypeId = String(priceTypeId || '').trim();
+      const reqPtId = String(priceTypeId || '').trim();
+      const matchedPt = salesDocState.availablePriceTypes.find((pt) => String(pt.SD_id) === reqPtId);
+      if (matchedPt && isPurchasePriceType(matchedPt)) {
+        const pref = pickPreferredSalePriceType(salesDocState.availablePriceTypes);
+        salesDocState.priceTypeId = pref ? String(pref.SD_id) : '';
+      } else {
+        salesDocState.priceTypeId = reqPtId;
+      }
     }
     if (warehouseId !== undefined) {
       salesDocState.warehouseId = String(warehouseId || '').trim();
@@ -5821,7 +6239,11 @@ app.post('/api/salesdoc/sync', requireAdminAuth, async (req, res) => {
     }
 
     const status = await runFullSalesDocSync();
-    res.json({ success: true, config: status });
+    res.json({
+      success: true,
+      ...(status.lastSyncError ? { syncWarning: status.lastSyncError } : {}),
+      config: status,
+    });
   } catch (err: any) {
     res.status(502).json({
       success: false,

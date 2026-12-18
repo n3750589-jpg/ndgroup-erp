@@ -21,6 +21,14 @@ import {
 import { SalesDocConfigStatus } from '../../types';
 import { fetchSalesDocConfig, connectSalesDoc, syncSalesDoc, syncSalesDocPhotos } from '../../services/api';
 
+const isPurchasePriceType = (pt: { type?: string; name?: string }) => {
+  const t = String(pt.type || '').trim().toLowerCase();
+  if (t === 'purchase' || t === 'cost' || t === 'buy' || t === 'incoming') return true;
+  return /келиш|приход|закуп|себестоим|кирим|таннарх|kelish|prixod|kirim|tannarx|zakup|purchase|cost\s*price|incoming/i.test(
+    String(pt.name || '')
+  );
+};
+
 export const SalesDoctorModule: React.FC = () => {
   const [config, setConfig] = useState<SalesDocConfigStatus | null>(null);
   const [baseUrl, setBaseUrl] = useState('');
@@ -73,10 +81,11 @@ export const SalesDoctorModule: React.FC = () => {
       setPassword('');
       if (res.success) {
         const c = res.config?.syncedCounts;
+        const warn = res.syncWarning || res.config?.lastSyncError;
         setStatusMessage({
-          type: 'success',
-          text: res.syncWarning
-            ? `SalesDoctor ga ulandi, lekin sinxronizatsiyada ogohlantirish: ${res.syncWarning}`
+          type: warn ? 'error' : 'success',
+          text: warn
+            ? `SalesDoctor ga ulandi, lekin ogohlantirish: ${warn}`
             : `SalesDoctor API v2 ga ulandi va ${c?.products ?? 0} ta mahsulot, ${c?.categories ?? 0} ta kategoriya avtomatik sinxronlandi!`,
         });
       } else {
@@ -95,11 +104,15 @@ export const SalesDoctorModule: React.FC = () => {
     try {
       const res = await syncSalesDoc({ filialId, priceTypeId, warehouseId });
       setConfig(res.config);
+      if (res.config?.priceTypeId !== undefined) setPriceTypeId(res.config.priceTypeId);
       if (res.success) {
         const c = res.config.syncedCounts;
+        const warn = res.syncWarning || res.config?.lastSyncError;
         setStatusMessage({
-          type: 'success',
-          text: `Sinxronizatsiya yakunlandi: ${c.products} ta mahsulot, ${c.categories} ta kategoriya, ${c.discounts ?? 0} ta aksiya/bonus, ${c.warehouses} ta ombor, ${c.priceTypes} ta narx turi yuklandi.`,
+          type: warn ? 'error' : 'success',
+          text: warn
+            ? `Sinxronizatsiya ogohlantirish bilan yakunlandi: ${warn}`
+            : `Sinxronizatsiya yakunlandi: ${c.products} ta mahsulot, ${c.categories} ta kategoriya, ${c.discounts ?? 0} ta aksiya/bonus, ${c.warehouses} ta ombor, ${c.priceTypes} ta narx turi yuklandi.`,
         });
       } else {
         setStatusMessage({ type: 'error', text: res.error || "Sinxronizatsiya xatosi." });
@@ -352,11 +365,14 @@ export const SalesDoctorModule: React.FC = () => {
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-semibold text-slate-900"
               >
                 <option value="">Avtomatik (Birinchi sotuv narxi)</option>
-                {config.availablePriceTypes.map((pt) => (
-                  <option key={pt.SD_id} value={pt.SD_id}>
-                    {pt.name} ({pt.type || 'sale'})
-                  </option>
-                ))}
+                {config.availablePriceTypes.map((pt) => {
+                  const isPurchase = isPurchasePriceType(pt);
+                  return (
+                    <option key={pt.SD_id} value={pt.SD_id} disabled={isPurchase}>
+                      {pt.name} {isPurchase ? '(kirim/prixod — mijozga chiqmaydi)' : `(${pt.type || 'sale'})`}
+                    </option>
+                  );
+                })}
               </select>
             </div>
 

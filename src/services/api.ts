@@ -519,7 +519,7 @@ export async function syncSalesDoc(payload?: {
   filialId?: string;
   priceTypeId?: string;
   warehouseId?: string;
-}): Promise<{ success: boolean; error?: string; config: SalesDocConfigStatus }> {
+}): Promise<{ success: boolean; error?: string; syncWarning?: string; config: SalesDocConfigStatus }> {
   const res = await apiFetch('/api/salesdoc/sync', {
     method: 'POST',
     body: JSON.stringify(payload || {}),
