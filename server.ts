@@ -2285,6 +2285,7 @@ async function syncSalesDocDiscounts(ctx?: {
     { method: 'getDiscounts', prefix: 'discount', keys: ['data', 'discount', 'discounts'] },
     { method: 'getProductDiscount', prefix: 'discount', keys: ['data', 'discount', 'discounts'] },
     { method: 'getSkidka', prefix: 'discount', keys: ['data', 'skidka', 'discount', 'discounts'] },
+    { method: 'getSkidkas', prefix: 'discount', keys: ['data', 'skidka', 'skidkas', 'discount', 'discounts'] },
     { method: 'getAction', prefix: 'action', keys: ['data', 'action', 'actions'] },
     { method: 'getActions', prefix: 'action', keys: ['data', 'action', 'actions'] },
     { method: 'getPromotion', prefix: 'promo', keys: ['data', 'promotion', 'promotions'] },
