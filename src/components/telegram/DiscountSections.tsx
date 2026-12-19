@@ -94,7 +94,7 @@ export const TopDiscountsSection: React.FC<TopDiscountsSectionProps> = ({
   if (rules.length === 0 && promotions.length === 0) return null;
 
   return (
-    <section className="space-y-2 pt-0.5" aria-label="Chegirmalar va aksiyalar">
+    <section className="space-y-1.5" aria-label="Chegirmalar va aksiyalar">
       <div className="flex items-center justify-between px-0.5">
         <div className="flex items-center gap-1.5">
           <Gift className="w-4 h-4 text-[#C8102E] shrink-0" />
@@ -103,14 +103,14 @@ export const TopDiscountsSection: React.FC<TopDiscountsSectionProps> = ({
         <button
           type="button"
           onClick={onOpenAll}
-          className="min-h-[32px] px-1.5 -mr-1.5 text-[11px] font-extrabold text-[#C8102E] hover:text-[#9E0B22] flex items-center gap-0.5 cursor-pointer"
+          className="min-h-[28px] px-1.5 -mr-1.5 text-[11px] font-extrabold text-[#C8102E] hover:text-[#9E0B22] flex items-center gap-0.5 cursor-pointer"
         >
           <span>Hammasi</span>
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      <div className="flex gap-2.5 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5 px-0.5 [-webkit-overflow-scrolling:touch]">
+      <div className="flex gap-2 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5 px-0.5 items-stretch [-webkit-overflow-scrolling:touch]">
         {rules.map((rule, idx) => {
           const isCrimson = idx % 2 === 0;
           const isSelected = selectedRuleId === rule.id;
@@ -127,18 +127,18 @@ export const TopDiscountsSection: React.FC<TopDiscountsSectionProps> = ({
               type="button"
               whileTap={{ scale: 0.97 }}
               onClick={() => onSelectRule(rule.id)}
-              className={`relative min-w-[148px] w-[46.5%] sm:min-w-[168px] max-w-[230px] shrink-0 rounded-2xl p-3 sm:p-3.5 text-left flex flex-col justify-between transition-shadow cursor-pointer overflow-hidden ${
+              className={`relative min-w-[144px] w-[46%] sm:min-w-[164px] max-w-[224px] shrink-0 rounded-2xl p-2.5 sm:p-3 text-left flex flex-col justify-start gap-1.5 transition-shadow cursor-pointer overflow-hidden ${
                 isCrimson
                   ? 'bg-gradient-to-br from-[#A20922] via-[#B80D29] to-[#C8102E] text-white shadow-sm shadow-[#A20922]/25'
                   : 'bg-gradient-to-br from-[#2B2B2F] via-[#222226] to-[#17171A] text-white shadow-sm shadow-neutral-900/20'
               } ${isSelected ? 'ring-2 ring-offset-2 ring-[#C8102E]' : ''}`}
             >
-              <div className="flex items-start justify-between gap-1.5 min-w-0">
+              <div className="flex items-start justify-between gap-1.5 min-w-0 w-full">
                 <span
                   className={`${
                     isLongHeadline
-                      ? 'text-[16px] min-[375px]:text-[19px]'
-                      : 'text-[22px] min-[375px]:text-[26px]'
+                      ? 'text-[16px] min-[375px]:text-[18px]'
+                      : 'text-[21px] min-[375px]:text-[24px]'
                   } font-black leading-none tracking-tight tabular-nums min-w-0 truncate`}
                 >
                   {headline}
@@ -148,7 +148,7 @@ export const TopDiscountsSection: React.FC<TopDiscountsSectionProps> = ({
                 </span>
               </div>
 
-              <div className="mt-2.5 space-y-1 min-w-0">
+              <div className="space-y-0.5 min-w-0 w-full">
                 <p className="text-[11px] min-[375px]:text-[11.5px] font-bold leading-snug text-white/95 line-clamp-2 break-words">
                   {isInfo ? rule.title : formatQtyCondition(rule)}
                 </p>
@@ -206,21 +206,21 @@ export const TopDiscountsSection: React.FC<TopDiscountsSectionProps> = ({
               type="button"
               whileTap={{ scale: 0.97 }}
               onClick={() => onApplyPromoCode(promo.code)}
-              className={`relative min-w-[148px] w-[46.5%] sm:min-w-[168px] max-w-[230px] shrink-0 rounded-2xl p-3 sm:p-3.5 text-left flex flex-col justify-between cursor-pointer overflow-hidden ${
+              className={`relative min-w-[144px] w-[46%] sm:min-w-[164px] max-w-[224px] shrink-0 rounded-2xl p-2.5 sm:p-3 text-left flex flex-col justify-start gap-1.5 cursor-pointer overflow-hidden ${
                 isCrimson
                   ? 'bg-gradient-to-br from-[#A20922] via-[#B80D29] to-[#C8102E] text-white shadow-sm'
                   : 'bg-gradient-to-br from-[#2B2B2F] via-[#222226] to-[#17171A] text-white shadow-sm'
               }`}
             >
-              <div className="flex items-start justify-between gap-1.5 min-w-0">
-                <span className={`${headline.length >= 7 ? 'text-[16px] min-[375px]:text-[19px]' : 'text-[22px] min-[375px]:text-[26px]'} font-black leading-none tracking-tight tabular-nums min-w-0 truncate`}>
+              <div className="flex items-start justify-between gap-1.5 min-w-0 w-full">
+                <span className={`${headline.length >= 7 ? 'text-[16px] min-[375px]:text-[18px]' : 'text-[21px] min-[375px]:text-[24px]'} font-black leading-none tracking-tight tabular-nums min-w-0 truncate`}>
                   {headline}
                 </span>
                 <span className="bg-white/15 text-white text-[8.5px] min-[375px]:text-[9px] font-extrabold uppercase tracking-wider px-1.5 min-[375px]:px-2 py-0.5 rounded-full max-w-[74px] min-[375px]:max-w-[90px] truncate shrink-0">
                   {promo.code}
                 </span>
               </div>
-              <div className="mt-2.5 space-y-0.5 min-w-0">
+              <div className="space-y-0.5 min-w-0 w-full">
                 <p className="text-[11px] min-[375px]:text-[11.5px] font-bold leading-snug text-white/95 line-clamp-2 break-words">
                   {promo.minOrderAmount > 0
                     ? `${formatUzs(promo.minOrderAmount)} so'm va undan ko'p buyurtmaga`
@@ -258,7 +258,7 @@ export const CategoryDiscountBanner: React.FC<CategoryDiscountBannerProps> = ({
   if (rules.length === 0) return null;
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       {rules.map((rule) => {
         const applied = qtyDisc.applied.find((a) => a.ruleId === rule.id);
         const pending = qtyDisc.pending.find((p) => p.ruleId === rule.id);
@@ -269,7 +269,7 @@ export const CategoryDiscountBanner: React.FC<CategoryDiscountBannerProps> = ({
           return (
             <div
               key={rule.id}
-              className="bg-[#FFF5F6] border border-dashed border-[#C8102E]/65 rounded-2xl px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-start gap-2.5"
+              className="bg-[#FFF5F6] border border-dashed border-[#C8102E]/65 rounded-2xl px-3 py-2 flex items-start gap-2"
             >
               <Gift className="w-4 h-4 text-[#C8102E] shrink-0 mt-0.5" />
               <div className="min-w-0 break-words">
@@ -292,7 +292,7 @@ export const CategoryDiscountBanner: React.FC<CategoryDiscountBannerProps> = ({
           return (
             <div
               key={rule.id}
-              className="bg-emerald-50 border border-emerald-300 rounded-2xl px-3.5 py-3 space-y-2"
+              className="bg-emerald-50 border border-emerald-300 rounded-2xl px-3 py-2 space-y-1.5"
             >
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -327,7 +327,7 @@ export const CategoryDiscountBanner: React.FC<CategoryDiscountBannerProps> = ({
         return (
           <div
             key={rule.id}
-            className="bg-[#FFF5F6] border border-dashed border-[#C8102E]/70 rounded-2xl px-3 sm:px-3.5 py-2.5 sm:py-3 space-y-2"
+            className="bg-[#FFF5F6] border border-dashed border-[#C8102E]/70 rounded-2xl px-3 py-2 space-y-1.5"
           >
             <div className="flex items-start gap-2">
               <Gift className="w-4 h-4 text-[#C8102E] shrink-0 mt-0.5" />
