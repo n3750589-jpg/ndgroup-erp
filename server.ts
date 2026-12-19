@@ -205,6 +205,77 @@ function readCachedSdPhoto(fileName: string): { buffer: Buffer; mimeType: string
 }
 
 const tursoCachedPhotoIds = new Set<string>();
+const knownMissingSdPhotoIds = new Set<string>();
+const missingSdPhotoCache = new Map<string, number>();
+const MISSING_SD_PHOTO_TTL_MS = 6 * 60 * 60 * 1000;
+const inflightSdPhotoFetches = new Map<string, Promise<{ buffer: Buffer; mimeType: string } | null>>();
+
+function getUrlPhotoCacheKey(imageUrl: string): string {
+  return `url_${crypto.createHash('sha256').update(imageUrl.trim()).digest('hex').slice(0, 32)}.bin`;
+}
+
+function isSdPhotoLocallyOrTursoCached(cacheKey: string): boolean {
+  if (!cacheKey) return false;
+  if (tursoCachedPhotoIds.has(cacheKey)) return true;
+  const filePath = resolveSdPhotoCachePath(cacheKey);
+  return Boolean(filePath && fs.existsSync(filePath));
+}
+
+function isSdPhotoMarkedMissing(cacheKey: string): boolean {
+  if (!cacheKey) return false;
+  if (isSdPhotoLocallyOrTursoCached(cacheKey)) {
+    knownMissingSdPhotoIds.delete(cacheKey);
+    missingSdPhotoCache.delete(cacheKey);
+    return false;
+  }
+  if (knownMissingSdPhotoIds.has(cacheKey)) return true;
+  const failedAt = missingSdPhotoCache.get(cacheKey);
+  if (!failedAt) return false;
+  if (Date.now() - failedAt < MISSING_SD_PHOTO_TTL_MS) return true;
+  missingSdPhotoCache.delete(cacheKey);
+  return false;
+}
+
+function markSdPhotoMissing(cacheKey: string) {
+  if (!cacheKey || isSdPhotoLocallyOrTursoCached(cacheKey)) return;
+  missingSdPhotoCache.set(cacheKey, Date.now());
+  knownMissingSdPhotoIds.add(cacheKey);
+}
+
+function extractPhotoCacheKeyFromProductImage(img?: string): string {
+  if (!img || !img.startsWith('/api/salesdoc/photo')) return '';
+  try {
+    const parsed = new URL(img, 'http://localhost');
+    const id = parsed.searchParams.get('imageID')?.trim() || '';
+    if (id && isValidSalesDocImageId(id)) return id;
+    const rawUrl = parsed.searchParams.get('imageUrl')?.trim() || '';
+    if (rawUrl) return getUrlPhotoCacheKey(rawUrl);
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function resolveProductImageForResponse(p: Product): string {
+  const img = String(p.image || '');
+  if (!img.startsWith('/api/salesdoc/photo')) return img;
+  const key = extractPhotoCacheKeyFromProductImage(img);
+  if (key && isSdPhotoMarkedMissing(key)) {
+    return '';
+  }
+  return img;
+}
+
+function seedMissingSdPhotosFromLoadedCatalog() {
+  if (!salesDocState.lastSyncAt || !salesDocState.lastPhotoSyncError) return;
+  if (!/topilmadi|yuklab bo'lmadi|not found/i.test(salesDocState.lastPhotoSyncError)) return;
+  for (const p of products) {
+    const key = extractPhotoCacheKeyFromProductImage(p.image);
+    if (key && !isSdPhotoLocallyOrTursoCached(key)) {
+      knownMissingSdPhotoIds.add(key);
+    }
+  }
+}
 
 function writeCachedSdPhoto(fileName: string, buf: Buffer): boolean {
   const mimeType = detectImageMimeType(buf);
@@ -214,6 +285,8 @@ function writeCachedSdPhoto(fileName: string, buf: Buffer): boolean {
   try {
     ensureSdPhotosDir();
     fs.writeFileSync(filePath, buf);
+    knownMissingSdPhotoIds.delete(fileName);
+    missingSdPhotoCache.delete(fileName);
     if (isTursoConfigured()) {
       tursoCachedPhotoIds.add(fileName);
       queueTursoWrite(() => writeSdPhotoToTurso(fileName, mimeType, buf));
@@ -405,6 +478,7 @@ function buildStateSnapshotEntries(): Array<[string, any]> {
         lastSyncAt: salesDocState.lastSyncAt,
         lastSyncError: salesDocState.lastSyncError,
         lastPhotoSyncError: salesDocState.lastPhotoSyncError,
+        missingPhotoIds: Array.from(knownMissingSdPhotoIds).slice(0, 500),
         lastDiscountSyncAt: salesDocState.lastDiscountSyncAt,
         lastDiscountSyncNote: salesDocState.lastDiscountSyncNote,
         bonuses: salesDocState.bonuses,
@@ -680,6 +754,13 @@ function applySavedSnapshot(parsed: Record<string, any>) {
     if (parsed.salesDocMeta.lastPhotoSyncError !== undefined) {
       salesDocState.lastPhotoSyncError = parsed.salesDocMeta.lastPhotoSyncError;
     }
+    if (Array.isArray(parsed.salesDocMeta.missingPhotoIds)) {
+      for (const mid of parsed.salesDocMeta.missingPhotoIds) {
+        if (typeof mid === 'string' && mid.trim()) {
+          knownMissingSdPhotoIds.add(mid.trim());
+        }
+      }
+    }
     if (parsed.salesDocMeta.lastDiscountSyncAt !== undefined) {
       salesDocState.lastDiscountSyncAt = parsed.salesDocMeta.lastDiscountSyncAt;
     }
@@ -768,6 +849,7 @@ async function loadStateFromTurso() {
       }
     }
     applySavedSnapshot(parsed);
+    seedMissingSdPhotosFromLoadedCatalog();
     console.log(`Turso DB yuklandi: ${products.length} mahsulot, ${orders.length} buyurtma, ${tursoCachedPhotoIds.size} kesh rasm`);
   } catch (err: any) {
     console.warn('Turso DB load warning:', err?.message || err);
@@ -824,6 +906,7 @@ function saveCatalogCache() {
         lastSyncAt: salesDocState.lastSyncAt,
         lastSyncError: salesDocState.lastSyncError,
         lastPhotoSyncError: salesDocState.lastPhotoSyncError,
+        missingPhotoIds: Array.from(knownMissingSdPhotoIds).slice(0, 500),
         lastDiscountSyncAt: salesDocState.lastDiscountSyncAt,
         lastDiscountSyncNote: salesDocState.lastDiscountSyncNote,
         bonuses: salesDocState.bonuses,
@@ -1765,101 +1848,129 @@ async function fetchAndCacheSalesDocPhoto(opts: {
   imageID?: string;
   imageUrl?: string;
   sdProductId?: string;
+  bypassNegativeCache?: boolean;
 }): Promise<{ buffer: Buffer; mimeType: string } | null> {
   const imageID = opts.imageID?.trim() || '';
   const imageUrl = opts.imageUrl?.trim() || '';
+  const cacheKey = imageID || (imageUrl ? getUrlPhotoCacheKey(imageUrl) : '');
 
-  if (imageID) {
-    const cached = readCachedSdPhoto(imageID) || (await readSdPhotoFromTurso(imageID));
-    if (cached) return cached;
-  } else if (imageUrl) {
-    const hashKey = `url_${crypto.createHash('sha256').update(imageUrl).digest('hex').slice(0, 32)}.bin`;
-    const cached = readCachedSdPhoto(hashKey) || (await readSdPhotoFromTurso(hashKey));
-    if (cached) return cached;
-  }
-
-  // 1. Direct URL if provided
-  if (imageUrl) {
-    const fetched = (await tryFetchSafeImageUrl(imageUrl, false)) || (await tryFetchSafeImageUrl(imageUrl, true));
-    if (fetched) {
-      const cacheKey = imageID || `url_${crypto.createHash('sha256').update(imageUrl).digest('hex').slice(0, 32)}.bin`;
-      writeCachedSdPhoto(cacheKey, fetched.buffer);
-      return fetched;
+  if (cacheKey) {
+    const cached =
+      readCachedSdPhoto(cacheKey) ||
+      (tursoCachedPhotoIds.has(cacheKey) ? await readSdPhotoFromTurso(cacheKey) : null);
+    if (cached) {
+      knownMissingSdPhotoIds.delete(cacheKey);
+      missingSdPhotoCache.delete(cacheKey);
+      return cached;
+    }
+    if (!opts.bypassNegativeCache && isSdPhotoMarkedMissing(cacheKey)) {
+      return null;
+    }
+    const existingInflight = inflightSdPhotoFetches.get(cacheKey);
+    if (existingInflight) {
+      return existingInflight;
     }
   }
 
-  if (!imageID || !isValidSalesDocImageId(imageID) || !salesDocState.baseUrl) {
-    return null;
-  }
+  const work = (async (): Promise<{ buffer: Buffer; mimeType: string } | null> => {
+    // 1. Direct URL if provided
+    if (imageUrl) {
+      const fetched = (await tryFetchSafeImageUrl(imageUrl, false)) || (await tryFetchSafeImageUrl(imageUrl, true));
+      if (fetched) {
+        const writeKey = imageID || getUrlPhotoCacheKey(imageUrl);
+        writeCachedSdPhoto(writeKey, fetched.buffer);
+        return fetched;
+      }
+    }
 
-  const staticCandidates = getSalesDocStaticPathCandidates(imageID);
-  const rpcCandidates: Array<{ key: string; method: string; params: Record<string, any> }> = [
-    { key: 'rpc:getPhoto:imageID', method: 'getPhoto', params: { imageID } },
-    { key: 'rpc:getPhoto:image_id', method: 'getPhoto', params: { image_id: imageID } },
-    { key: 'rpc:getPhoto:id', method: 'getPhoto', params: { id: imageID } },
-    { key: 'rpc:getPhoto:photo', method: 'getPhoto', params: { photo: imageID } },
-    { key: 'rpc:getProductPhoto:imageID', method: 'getProductPhoto', params: { imageID } },
-    { key: 'rpc:getImage:imageID', method: 'getImage', params: { imageID } },
-  ];
-  if (opts.sdProductId) {
-    rpcCandidates.push({
-      key: 'rpc:getPhoto:product',
-      method: 'getPhoto',
-      params: { product: { SD_id: opts.sdProductId }, imageID },
-    });
-  }
+    if (!imageID || !isValidSalesDocImageId(imageID) || !salesDocState.baseUrl) {
+      if (cacheKey) markSdPhotoMissing(cacheKey);
+      return null;
+    }
 
-  // Try remembered working strategy first for maximum speed across 100+ products
-  if (salesDocState.workingPhotoStrategy) {
-    const rememberedStatic = staticCandidates.find((c) => c.key === salesDocState.workingPhotoStrategy);
-    if (rememberedStatic) {
+    const staticCandidates = getSalesDocStaticPathCandidates(imageID);
+    const rpcCandidates: Array<{ key: string; method: string; params: Record<string, any> }> = [
+      { key: 'rpc:getPhoto:imageID', method: 'getPhoto', params: { imageID } },
+      { key: 'rpc:getPhoto:image_id', method: 'getPhoto', params: { image_id: imageID } },
+      { key: 'rpc:getPhoto:id', method: 'getPhoto', params: { id: imageID } },
+      { key: 'rpc:getPhoto:photo', method: 'getPhoto', params: { photo: imageID } },
+      { key: 'rpc:getProductPhoto:imageID', method: 'getProductPhoto', params: { imageID } },
+      { key: 'rpc:getImage:imageID', method: 'getImage', params: { imageID } },
+    ];
+    if (opts.sdProductId) {
+      rpcCandidates.push({
+        key: 'rpc:getPhoto:product',
+        method: 'getPhoto',
+        params: { product: { SD_id: opts.sdProductId }, imageID },
+      });
+    }
+
+    // Try remembered working strategy first for maximum speed across 100+ products
+    if (salesDocState.workingPhotoStrategy) {
+      const rememberedStatic = staticCandidates.find((c) => c.key === salesDocState.workingPhotoStrategy);
+      if (rememberedStatic) {
+        const res =
+          (await tryFetchSafeImageUrl(rememberedStatic.url, false)) ||
+          (await tryFetchSafeImageUrl(rememberedStatic.url, true));
+        if (res) {
+          writeCachedSdPhoto(imageID, res.buffer);
+          return res;
+        }
+      }
+      const rememberedRpc = rpcCandidates.find((c) => c.key === salesDocState.workingPhotoStrategy);
+      if (rememberedRpc) {
+        const res = await trySalesDocRpcPhoto(rememberedRpc.method, rememberedRpc.params);
+        if (res) {
+          writeCachedSdPhoto(imageID, res.buffer);
+          return res;
+        }
+      }
+    }
+
+    // Probe static paths first (fast HTTP GETs)
+    for (const candidate of staticCandidates) {
       const res =
-        (await tryFetchSafeImageUrl(rememberedStatic.url, false)) ||
-        (await tryFetchSafeImageUrl(rememberedStatic.url, true));
+        (await tryFetchSafeImageUrl(candidate.url, false)) ||
+        (await tryFetchSafeImageUrl(candidate.url, true));
       if (res) {
+        salesDocState.workingPhotoStrategy = candidate.key;
         writeCachedSdPhoto(imageID, res.buffer);
         return res;
       }
     }
-    const rememberedRpc = rpcCandidates.find((c) => c.key === salesDocState.workingPhotoStrategy);
-    if (rememberedRpc) {
-      const res = await trySalesDocRpcPhoto(rememberedRpc.method, rememberedRpc.params);
-      if (res) {
-        writeCachedSdPhoto(imageID, res.buffer);
-        return res;
+
+    // Probe SalesDoctor RPC photo methods
+    if (salesDocState.login && salesDocState.password) {
+      for (const rpc of rpcCandidates) {
+        const res = await trySalesDocRpcPhoto(rpc.method, rpc.params);
+        if (res) {
+          salesDocState.workingPhotoStrategy = rpc.key;
+          writeCachedSdPhoto(imageID, res.buffer);
+          return res;
+        }
       }
     }
-  }
 
-  // Probe static paths first (fast HTTP GETs)
-  for (const candidate of staticCandidates) {
-    const res =
-      (await tryFetchSafeImageUrl(candidate.url, false)) ||
-      (await tryFetchSafeImageUrl(candidate.url, true));
-    if (res) {
-      salesDocState.workingPhotoStrategy = candidate.key;
-      writeCachedSdPhoto(imageID, res.buffer);
-      return res;
+    markSdPhotoMissing(imageID);
+    return null;
+  })();
+
+  if (!cacheKey) return work;
+  inflightSdPhotoFetches.set(cacheKey, work);
+  try {
+    return await work;
+  } finally {
+    if (inflightSdPhotoFetches.get(cacheKey) === work) {
+      inflightSdPhotoFetches.delete(cacheKey);
     }
   }
-
-  // Probe SalesDoctor RPC photo methods
-  if (salesDocState.login && salesDocState.password) {
-    for (const rpc of rpcCandidates) {
-      const res = await trySalesDocRpcPhoto(rpc.method, rpc.params);
-      if (res) {
-        salesDocState.workingPhotoStrategy = rpc.key;
-        writeCachedSdPhoto(imageID, res.buffer);
-        return res;
-      }
-    }
-  }
-
-  return null;
 }
 
 let isPrefetchingSdPhotos = false;
-async function prefetchSalesDocPhotos(targetProducts: Product[] = products): Promise<{
+async function prefetchSalesDocPhotos(
+  targetProducts: Product[] = products,
+  options?: { forceRetryMissing?: boolean }
+): Promise<{
   totalWithImages: number;
   cached: number;
   newlyDownloaded: number;
@@ -1888,16 +1999,21 @@ async function prefetchSalesDocPhotos(targetProducts: Product[] = products): Pro
   }
 
   isPrefetchingSdPhotos = true;
+  if (options?.forceRetryMissing) {
+    knownMissingSdPhotoIds.clear();
+    missingSdPhotoCache.clear();
+  }
   let newlyDownloaded = 0;
   let alreadyCached = 0;
   let failed = 0;
 
   try {
-    // First probe the very first uncached image sequentially so workingPhotoStrategy is discovered once
+    // First probe uncached images (skip any already saved on disk OR in Turso sd_photos)
     const uncached: typeof candidates = [];
     for (const item of candidates) {
-      const filePath = resolveSdPhotoCachePath(item.imageID);
-      if (filePath && fs.existsSync(filePath)) {
+      if (isSdPhotoLocallyOrTursoCached(item.imageID)) {
+        knownMissingSdPhotoIds.delete(item.imageID);
+        missingSdPhotoCache.delete(item.imageID);
         alreadyCached += 1;
       } else {
         uncached.push(item);
@@ -1909,6 +2025,7 @@ async function prefetchSalesDocPhotos(targetProducts: Product[] = products): Pro
       const firstResult = await fetchAndCacheSalesDocPhoto({
         imageID: first.imageID,
         sdProductId: first.product.salesDocId,
+        bypassNegativeCache: Boolean(options?.forceRetryMissing),
       });
       if (firstResult) newlyDownloaded += 1;
       else failed += 1;
@@ -1922,6 +2039,7 @@ async function prefetchSalesDocPhotos(targetProducts: Product[] = products): Pro
           const res = await fetchAndCacheSalesDocPhoto({
             imageID: current.imageID,
             sdProductId: current.product.salesDocId,
+            bypassNegativeCache: Boolean(options?.forceRetryMissing),
           });
           if (res) newlyDownloaded += 1;
           else failed += 1;
@@ -4160,6 +4278,7 @@ app.get('/api/products', requireTelegramOrAdmin, (req, res) => {
           : undefined;
       return {
         ...rest,
+        image: resolveProductImageForResponse(p),
         price: safePrice,
         costPrice: 0,
         prices: safePrices,
@@ -4169,7 +4288,11 @@ app.get('/api/products', requireTelegramOrAdmin, (req, res) => {
     return res.json(clientResult);
   }
 
-  res.json(result);
+  const adminResult = result.map((p) => {
+    const safeImg = resolveProductImageForResponse(p);
+    return safeImg === p.image ? p : { ...p, image: safeImg };
+  });
+  res.json(adminResult);
 });
 
 function normalizePhoneForTel(raw?: string | null): string {
@@ -6256,7 +6379,7 @@ app.post('/api/salesdoc/sync', requireAdminAuth, async (req, res) => {
 app.post('/api/salesdoc/sync-photos', requireAdminAuth, async (_req, res) => {
   try {
     salesDocState.workingPhotoStrategy = null;
-    const stats = await prefetchSalesDocPhotos(products);
+    const stats = await prefetchSalesDocPhotos(products, { forceRetryMissing: true });
     saveCatalogCache();
     res.json({
       success: true,
