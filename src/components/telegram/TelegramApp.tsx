@@ -108,14 +108,6 @@ function formatPhoneDisplay(raw?: string | null): string {
   return tel;
 }
 
-let pendingDialFallbackTimer: number | null = null;
-function clearPendingDialFallbackTimer() {
-  if (pendingDialFallbackTimer !== null) {
-    window.clearTimeout(pendingDialFallbackTimer);
-    pendingDialFallbackTimer = null;
-  }
-}
-
 interface TelegramAppProps {
   initialTab?: string;
   initialGuideOpen?: boolean;
@@ -1299,52 +1291,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
     rawPhone: string,
     meta: { title: string; isSales?: boolean; telegram?: string }
   ) => {
-    const tel = normalizePhoneForTel(rawPhone);
+    e.preventDefault();
     const display = formatPhoneDisplay(rawPhone) || rawPhone;
-    if (!tel) {
-      e.preventDefault();
-      setCallSheet({ phone: display, title: meta.title, telegram: meta.telegram });
-      return;
-    }
-    const tgApp = (window as any).Telegram?.WebApp;
-    const isTgMiniApp = Boolean(tgApp?.initData);
-    if (!isTgMiniApp) {
-      return;
-    }
-    const platform = String(tgApp?.platform || '').toLowerCase();
-    // Telegram iOS/macOS WKWebView blocks direct tel: links — open external browser /call page with 1-tap dialer
-    if (platform === 'ios' || platform === 'macos') {
-      e.preventDefault();
-      if (!openExternalCallPage(tel, Boolean(meta.isSales))) {
-        setCallSheet({ phone: display, title: meta.title, telegram: meta.telegram });
-      }
-      return;
-    }
-    // Telegram Android / other clients: let native <a href="tel:..."> open the dialer; show fallback sheet only if still visible
-    clearPendingDialFallbackTimer();
-    let dialerOpened = false;
-    const onVis = () => {
-      if (document.hidden) markOpened();
-    };
-    const cleanup = () => {
-      clearPendingDialFallbackTimer();
-      document.removeEventListener('visibilitychange', onVis);
-      window.removeEventListener('blur', markOpened);
-      window.removeEventListener('pagehide', markOpened);
-    };
-    const markOpened = () => {
-      dialerOpened = true;
-      cleanup();
-    };
-    document.addEventListener('visibilitychange', onVis);
-    window.addEventListener('blur', markOpened);
-    window.addEventListener('pagehide', markOpened);
-    pendingDialFallbackTimer = window.setTimeout(() => {
-      cleanup();
-      if (!dialerOpened && !document.hidden) {
-        setCallSheet({ phone: display, title: meta.title, telegram: meta.telegram });
-      }
-    }, 650);
+    setCallCopied(false);
+    setCallSheet({ phone: display, title: meta.title, telegram: meta.telegram });
   };
 
   const hasFloatingCartDock = cart.length > 0 && activeTab === 'catalog' && !hasTelegramMainButton;
@@ -1422,6 +1372,15 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({ initialTab, initialGui
               {sheetTel && (
                 <a
                   href={`tel:${sheetTel}`}
+                  onClick={(e) => {
+                    const tgApp = (window as any).Telegram?.WebApp;
+                    const platform = String(tgApp?.platform || '').toLowerCase();
+                    if (tgApp?.initData && (platform === 'ios' || platform === 'macos')) {
+                      if (openExternalCallPage(sheetTel, isSalesSheet)) {
+                        e.preventDefault();
+                      }
+                    }
+                  }}
                   className="w-full min-h-[50px] rounded-2xl bg-[#C8102E] hover:bg-[#A50D26] text-white font-extrabold text-sm flex items-center justify-center gap-2"
                 >
                   <PhoneCall className="w-4 h-4" />
